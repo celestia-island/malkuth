@@ -1,11 +1,13 @@
 # Version-track baselines for `celestia-devtools verify-versions`.
 #
-# malkuth is a single-crate repo: the cargo baseline resolves from the root
-# [package].version (0.3.x line) and needs no pin. The npm side has exactly
+# malkuth is a single-crate repo: left to infer, the cargo baseline would be the
+# root [package].version itself, so a change to that one line would agree with its
+# own baseline and stay green — it is pinned (2026-11-29, ledger L14352). The npm side has exactly
 # one private package (packages/landing_page, deployed but never published),
 # so the publishable-majority heuristic has nothing to vote on — pin the
 # baseline explicitly so the track is gated instead of silently skipped
 # (2026-09-27, devtools fail-closed change).
 
 [track]
+cargo = "0.7.0"
 npm = "0.2.18"
