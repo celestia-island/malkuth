@@ -54,6 +54,10 @@ export interface MalkuthInit {
   epoch: string
   logo_base64: string
   serve: boolean
+  /** This door supervises a command of its own (no `--serve` backend) — the
+   *  当前任务 row renders on supervisor doors only, mirroring the fallback
+   *  renderer's `serve_backend.is_none()` gate. */
+  supervisor: boolean
   lang: string
   dir: 'ltr' | 'rtl'
   i18n: Record<string, string>
@@ -83,6 +87,10 @@ const FALLBACK: Record<string, string> = {
   status_offline: 'The service is temporarily unavailable',
   source_label: 'Source',
   target_label: 'Target',
+  task: 'Current Task',
+  task_idle: 'Idle',
+  task_working: 'Starting / Restarting',
+  task_landing: 'Landing',
   watch_label: 'Watching',
   binaries_title: 'Supervised Binaries',
   redirect_before: 'Redirecting in',
@@ -222,6 +230,20 @@ export default defineComponent({
           return t('status_offline')
         default:
           return t('status_landing')
+      }
+    })
+    // Supervisor doors carry the 当前任务 row (same mapping as the fallback
+    // renderer's InfoStatus → task key table); backend doors don't have one
+    // — their "task" is the backend's own health.
+    const taskText = computed(() => {
+      switch (state.value) {
+        case 'ready':
+          return t('task_idle')
+        case 'building':
+        case 'starting':
+          return t('task_working')
+        default:
+          return t('task_landing')
       }
     })
     // `ready` and `landing` both arm the 3s redirect (loadInit starts the same
@@ -410,11 +432,25 @@ export default defineComponent({
      * side (no arrow) carries no target. The single-port backend never reads
      * `lo-hi`: the Rust side collapses `lo==hi` before the page ever sees the
      * string, and a real multi-port range keeps its dash.
+     *
+     * The split mirrors `proxy_endpoint_parts` in src/info_page.rs exactly:
+     * a `→` anywhere wins over `->`, and the target keeps whatever tail
+     * follows (trimmed) — so both surfaces agree on ANY input, not just the
+     * shapes the producer can emit.
      */
-    const PROXY_ARROW = /\s*(?:→|->)\s*/
     const proxyEndpointParts = (endpoint: string): [string, string?] => {
-      const [source, target] = endpoint.split(PROXY_ARROW)
-      return [source.trim(), target?.trim() || undefined]
+      const splitOnce = (separator: string): [string, string?] => {
+        const at = endpoint.indexOf(separator)
+        if (at < 0) return [endpoint]
+        return [endpoint.slice(0, at), endpoint.slice(at + separator.length)]
+      }
+      const [source, target] =
+        endpoint.includes('→') ? splitOnce('→') : splitOnce('->')
+      // `filter(!empty)` in the Rust twin — an explicit emptiness check, not
+      // a truthiness idiom, so a whitespace-only tail collapses the same way
+      // on both surfaces.
+      const trimmedTarget = target?.trim()
+      return [source.trim(), trimmedTarget ? trimmedTarget : undefined]
     }
 
     /**
@@ -550,6 +586,7 @@ export default defineComponent({
           </div>
 
           <div class="mk-pairs">
+            {init?.supervisor ? pairTag(t('task'), [taskText.value]) : null}
             {proxyEndpoint.value ? proxyGroup(proxyEndpoint.value) : null}
             {watchPaths.value.map((path) =>
               pairTag(t('watch_label'), splitPath(path), path),
