@@ -12,6 +12,11 @@
   grid-template-columns: minmax(0, 1fr);
   justify-items: center;
   align-content: center;
+  /* `safe center` degrades to `start` whenever the card is taller than the
+     viewport, so a phone keeps the card centered without ever clipping its
+     head out of reach — the plain `center` above stays for engines without
+     safe alignment. */
+  align-content: safe center;
   padding: var(--space-24);
   background: rgb(var(--color-background));
   color: rgb(var(--color-text));
@@ -27,6 +32,25 @@
      passing `padding` to the component, which writes the same token inline)
      is what makes the narrow-screen override below able to shrink it. */
   --hk-pad: var(--space-16);
+  /* Window-enter grammar, straight from hikari's canonical modal open (the
+     family's "window pops up from below": a 10px rise + 3% scale + fade, one
+     compositor animation, 0.42s ease-out). The card IS this page's window,
+     so it arrives exactly like one — SPA and no-JS fallback alike, since the
+     keyframes live in this shared sheet. */
+  animation: mk-window-in 0.42s cubic-bezier(0.33, 1, 0.68, 1) both;
+}
+
+@keyframes mk-window-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.97);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mk-card {
+    animation: none;
+  }
 }
 
 .mk-head {
@@ -134,9 +158,9 @@ button.mk-pair__value:focus-visible {
   outline-offset: -2px;
 }
 
-/* Value-internal segments: the host / port / branch / hash / path pieces each
-   get their own block, so a port reads as a port rather than as a tail of
-   plain text. */
+/* Value-internal segments: a directory prefix, a branch head or a hash head
+   keeps its muted tone while the tail (file name / hash) reads as a value,
+   so the piece that matters stands out from the path it lives in. */
 .mk-seg {
   display: inline-block;
   min-width: 0;
@@ -173,17 +197,30 @@ button.mk-pair__value:focus-visible {
   }
 }
 
-/* The arrow between the public and backend sides is a glyph, not a value
-   block: no divider on either side, and it follows the reading direction. */
-.mk-seg-arrow {
-  display: inline-flex;
-  align-items: center;
-  color: rgb(var(--color-text-tertiary));
-  margin-inline: var(--space-4);
+/* The proxy mapping is ONE frame stacked from TWO labeled rows — the row
+   labels (来源 / 目标) are the dedicated role column that keeps two port
+   values from reading as bare noise. The first row rounds its top corners,
+   the last its bottom, and the seam shares one border, so the two rows read
+   as a single card; a target-less door renders one row that is both first
+   and last child and keeps the full radius. */
+.mk-pair-group {
+  display: grid;
 }
 
-[dir='rtl'] .mk-seg-arrow {
-  transform: scaleX(-1);
+.mk-pair-group .mk-pair {
+  border-radius: 0;
+}
+
+.mk-pair-group .mk-pair:first-child {
+  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+}
+
+.mk-pair-group .mk-pair:last-child {
+  border-radius: 0 0 var(--radius-sm) var(--radius-sm);
+}
+
+.mk-pair-group .mk-pair + .mk-pair {
+  border-top: 0;
 }
 
 .mk-binaries {
@@ -265,7 +302,6 @@ button.mk-pair__value:focus-visible {
 @media (max-width: 480px) {
   .mk-page {
     padding: var(--space-12);
-    align-content: start;
   }
 
   /* Half the card inset on a phone so the content keeps its breathing room

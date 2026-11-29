@@ -619,9 +619,18 @@ async fn main() {
             .iter()
             .map(|p| p.display().to_string())
             .collect::<Vec<_>>();
-        let proxy = proxy_spec
-            .as_ref()
-            .map(|s| format!("0.0.0.0:{} → {}-{}", s.public_port, s.range_lo, s.range_hi));
+        // A single-port backend reads as its port alone (`→ 3005`); only a
+        // real multi-port range keeps the `lo-hi` spelling (`→ 3005-3010`).
+        // The landing page renders both sides verbatim, so the collapse has
+        // to happen here at the string's birthplace.
+        let proxy = proxy_spec.as_ref().map(|s| {
+            let backend = if s.range_lo == s.range_hi {
+                s.range_lo.to_string()
+            } else {
+                format!("{}-{}", s.range_lo, s.range_hi)
+            };
+            format!("0.0.0.0:{} → {}", s.public_port, backend)
+        });
         let show_details = !args.release;
         let status = if args.info_landing {
             malkuth::info_page::InfoStatus::Landing
