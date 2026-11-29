@@ -1911,8 +1911,18 @@ async fn render_fallback_page(
         String::new()
     };
 
+    // The proxy mapping renders as ONE frame of TWO labeled rows — the row
+    // labels (来源 / 目标) are the role column that keeps two port values
+    // from reading as bare noise. Mirrors the SPA's `proxyGroup`.
     let proxy_row = match state.proxy_endpoint.as_deref() {
-        Some(endpoint) => pair_tag(&raw("proxy_label"), &proxy_segments(endpoint)),
+        Some(endpoint) => {
+            let (source, target) = proxy_endpoint_parts(endpoint);
+            let mut group = pair_tag(&raw("source_label"), &[source]);
+            if let Some(target) = target {
+                group.push_str(&pair_tag(&raw("target_label"), &[target]));
+            }
+            format!(r#"<span class="mk-pair-group">{group}</span>"#)
+        }
         None => String::new(),
     };
 
@@ -2030,8 +2040,8 @@ async fn render_fallback_page(
 }
 
 /// One body, two blocks: a label block and a value block in a single frame.
-/// The first segment reads as the muted head (host / directory / branch) and
-/// the rest as accent blocks (port / name / hash) — a single-segment value is
+/// The first segment reads as the muted head (directory / branch) and the
+/// rest as accent blocks (file name / hash) — a single-segment value is
 /// content, so it takes the accent tone. Every input is RAW and is escaped
 /// here: segments are interpolated verbatim, so a caller that pre-escapes
 /// double-escapes. The fallback page ships no JS, so the value is a plain span
@@ -2049,9 +2059,6 @@ fn pair_tag(label: &str, segments: &[String]) -> String {
         .iter()
         .enumerate()
         .map(|(i, segment)| {
-            if segment == "→" {
-                return r#"<span class="mk-seg-arrow" aria-hidden="true">→</span>"#.to_string();
-            }
             let tone = if i == 0 && segments.len() > 1 {
                 "mk-seg mk-seg--muted"
             } else {
@@ -2070,20 +2077,6 @@ fn pair_tag(label: &str, segments: &[String]) -> String {
     )
 }
 
-/// `host:port` / `branch:hash` → the two halves (single element when there is
-/// no separator on the left of the tail).
-fn split_last(value: &str, sep: char) -> Vec<String> {
-    match value.rsplit_once(sep) {
-        // The separator stays with the head so the rendered text still reads
-        // as one value (`0.0.0.0:` + `3097`) instead of two adjacent tokens
-        // that run together when copied.
-        Some((head, tail)) if !head.is_empty() && !tail.is_empty() => {
-            vec![format!("{head}{sep}"), tail.to_string()]
-        }
-        _ => vec![value.to_string()],
-    }
-}
-
 /// A path → its directory prefix (kept with the trailing slash) and file name.
 fn split_path(value: &str) -> Vec<String> {
     match value.rsplit_once('/') {
@@ -2094,8 +2087,12 @@ fn split_path(value: &str) -> Vec<String> {
     }
 }
 
-/// `0.0.0.0:3097 → 3009-3009` → [0.0.0.0][3097] → [3009-3009].
-fn proxy_segments(endpoint: &str) -> Vec<String> {
+/// `0.0.0.0:3097 → 3009` → the (source, target) pair the landing page
+/// renders as two labeled rows; a lone public side (no arrow, or an empty
+/// target half) carries no target. Both halves are already collapsed at the
+/// string's birthplace (`src/bin/malkuth.rs`): a single-port backend never
+/// reads `lo-hi`, so what arrives here renders verbatim.
+fn proxy_endpoint_parts(endpoint: &str) -> (String, Option<String>) {
     let (public_side, backend_side) = match endpoint.split_once('→') {
         Some((left, right)) => (left.trim(), Some(right.trim())),
         None => match endpoint.split_once("->") {
@@ -2103,14 +2100,10 @@ fn proxy_segments(endpoint: &str) -> Vec<String> {
             None => (endpoint.trim(), None),
         },
     };
-    let mut segments = split_last(public_side, ':');
-    if let Some(backend) = backend_side {
-        if !backend.is_empty() {
-            segments.push("→".to_string());
-            segments.extend(split_last(backend, ':'));
-        }
-    }
-    segments
+    let target = backend_side
+        .filter(|side| !side.is_empty())
+        .map(|side| side.to_string());
+    (public_side.to_string(), target)
 }
 
 /// Single-pass `{{MALKUTH_*}}` substitution.
@@ -5016,7 +5009,8 @@ mod tests {
             "redirect_before",
             "redirect_after",
             "install_label",
-            "proxy_label",
+            "source_label",
+            "target_label",
         ] {
             i18n.insert(key.to_string(), hostile.to_string());
         }
@@ -5102,29 +5096,37 @@ mod tests {
         assert_eq!(probe_message(&i18n, "status_building", ""), "重建中");
     }
 
-    /// Pair tags: one body, two blocks. The split helpers keep the head/tail
-    /// contract the SPA renders, and `pair_tag` escapes every raw input
+    /// Pair tags: one body, two blocks. The path split keeps the head/tail
+    /// contract the SPA renders, the proxy endpoint splits at the arrow into
+    /// its (source, target) rows, and `pair_tag` escapes every raw input
     /// exactly once (a caller that pre-escaped would double-escape).
     #[test]
     fn test_pair_tag_segments_and_escaping() {
-        assert_eq!(split_last("0.0.0.0:3097", ':'), vec!["0.0.0.0:", "3097"]);
-        assert_eq!(
-            split_last("master:51d846e", ':'),
-            vec!["master:", "51d846e"]
-        );
-        assert_eq!(split_last("0.0.0.0:", ':'), vec!["0.0.0.0:"]);
         assert_eq!(split_path("/srv/bin/"), vec!["/srv/bin/"]);
-        assert_eq!(split_last("noseparator", ':'), vec!["noseparator"]);
         assert_eq!(
             split_path("/srv/celestia/chest-demo/chest-demo"),
             vec!["/srv/celestia/chest-demo/", "chest-demo"]
         );
+        // The proxy mapping splits at the arrow; the single-port backend
+        // arrives already collapsed (`→ 3009`, never `→ 3009-3009`) and a
+        // real range keeps its dash.
         assert_eq!(
-            proxy_segments("0.0.0.0:3097 → 3009-3009"),
-            vec!["0.0.0.0:", "3097", "→", "3009-3009"]
+            proxy_endpoint_parts("0.0.0.0:3097 → 3009"),
+            ("0.0.0.0:3097".to_string(), Some("3009".to_string()))
         );
-        // Without a backend side the arrow never appears.
-        assert_eq!(proxy_segments("0.0.0.0:3097"), vec!["0.0.0.0:", "3097"]);
+        assert_eq!(
+            proxy_endpoint_parts("0.0.0.0:3097 → 3009-3011"),
+            ("0.0.0.0:3097".to_string(), Some("3009-3011".to_string()))
+        );
+        // Without a backend side (or with an empty one) there is no target row.
+        assert_eq!(
+            proxy_endpoint_parts("0.0.0.0:3097"),
+            ("0.0.0.0:3097".to_string(), None)
+        );
+        assert_eq!(
+            proxy_endpoint_parts("0.0.0.0:3097 → "),
+            ("0.0.0.0:3097".to_string(), None)
+        );
 
         // Hostile input is escaped once: one `&` in, one `&amp;` out.
         let html = pair_tag("a&b", &["x<c".to_string(), "y>d".to_string()]);

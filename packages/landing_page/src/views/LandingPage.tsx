@@ -81,7 +81,8 @@ const FALLBACK: Record<string, string> = {
   status_starting: 'The service is starting up',
   status_landing: 'Redirecting shortly',
   status_offline: 'The service is temporarily unavailable',
-  proxy_label: 'Proxy',
+  source_label: 'Source',
+  target_label: 'Target',
   watch_label: 'Watching',
   binaries_title: 'Supervised Binaries',
   redirect_before: 'Redirecting in',
@@ -404,7 +405,32 @@ export default defineComponent({
       return at > 0 && tail ? [value.slice(0, at + 1), tail] : [value]
     }
 
+    /**
+     * `0.0.0.0:3097 → 3009` becomes a (source, target) pair; a lone public
+     * side (no arrow) carries no target. The single-port backend never reads
+     * `lo-hi`: the Rust side collapses `lo==hi` before the page ever sees the
+     * string, and a real multi-port range keeps its dash.
+     */
     const PROXY_ARROW = /\s*(?:→|->)\s*/
+    const proxyEndpointParts = (endpoint: string): [string, string?] => {
+      const [source, target] = endpoint.split(PROXY_ARROW)
+      return [source.trim(), target?.trim() || undefined]
+    }
+
+    /**
+     * The proxy mapping as ONE frame, TWO labeled rows: what this door serves
+     * (来源 / source) and where it lands (目标 / target). Two bare number
+     * lines confuse without a role column — the row labels ARE that column.
+     */
+    const proxyGroup = (endpoint: string) => {
+      const [source, target] = proxyEndpointParts(endpoint)
+      return (
+        <span class="mk-pair-group">
+          {pairTag(t('source_label'), [source], source)}
+          {target ? pairTag(t('target_label'), [target], target) : null}
+        </span>
+      )
+    }
 
     onMounted(() => {
       if (props.static) return
@@ -453,22 +479,16 @@ export default defineComponent({
      * path, focus ring and an accessible name.
      */
     const pairTag = (label: string, segments: string[], copyValue?: string) => {
-      const body = segments.map((part, i) =>
-        part === '→' ? (
-          <span class="mk-seg-arrow" aria-hidden="true">
-            {part}
-          </span>
-        ) : (
-          <span
-            class={[
-              'mk-seg',
-              i === 0 && segments.length > 1 ? 'mk-seg--muted' : 'mk-seg--accent',
-            ]}
-          >
-            {part}
-          </span>
-        ),
-      )
+      const body = segments.map((part, i) => (
+        <span
+          class={[
+            'mk-seg',
+            i === 0 && segments.length > 1 ? 'mk-seg--muted' : 'mk-seg--accent',
+          ]}
+        >
+          {part}
+        </span>
+      ))
       return (
         <span class="mk-pair">
           {label ? <span class="mk-pair__label">{label}</span> : null}
@@ -487,17 +507,6 @@ export default defineComponent({
           )}
         </span>
       )
-    }
-
-    /** `0.0.0.0:3097 → 3009-3009` becomes [0.0.0.0][3097] → [3009-3009]. */
-    const proxySegments = (endpoint: string): string[] => {
-      const [public_side, backend_side] = endpoint.split(PROXY_ARROW)
-      const left = splitLast(public_side ?? '', ':')
-      const segments = [...left]
-      if (backend_side) {
-        segments.push('→', ...splitLast(backend_side, ':'))
-      }
-      return segments
     }
 
     /** hikari's own log viewer (tabs + pause/autoscroll/copy/clear on the
@@ -541,9 +550,7 @@ export default defineComponent({
           </div>
 
           <div class="mk-pairs">
-            {proxyEndpoint.value
-              ? pairTag(t('proxy_label'), proxySegments(proxyEndpoint.value), proxyEndpoint.value)
-              : null}
+            {proxyEndpoint.value ? proxyGroup(proxyEndpoint.value) : null}
             {watchPaths.value.map((path) =>
               pairTag(t('watch_label'), splitPath(path), path),
             )}
