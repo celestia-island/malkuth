@@ -703,6 +703,11 @@ async fn build_spa_init(state: &InfoState, lang: &str, allowed: bool) -> serde_j
         // poll-driven ready-reload on doors that can only re-render
         // themselves, where reloading is a no-op loop.
         "serve": state.serve_backend.is_some() && allowed,
+        // Whether this door supervises a command of its own (no `--serve`
+        // backend). Supervisor doors carry the 当前任务 row on BOTH surfaces
+        // (the fallback renderer gates its task row on the same predicate);
+        // backend doors get their state from the health probe instead.
+        "supervisor": state.serve_backend.is_none(),
         // ── v2 keys: locale + the full localized catalogue ────────────────
         // The SPA used to carry its own en/zh copy table; it now renders the
         // same 11-locale catalogue the server-side pages use, so a new key
@@ -1942,11 +1947,15 @@ async fn render_fallback_page(
     } else {
         let mut rows = String::new();
         for binary in &binaries {
-            // The identity stays contiguous in the rendered text: the
-            // integration test asserts the full `branch:hash7` string is
-            // present, and selection/copy should yield it as one value.
-            let identity_segments = [binary.hash_short.to_string()];
-            let identity = pair_tag("", &identity_segments);
+            // The identity renders as the SPA's two-segment pair
+            // (LandingPage.tsx `splitLast(binary.hash_short, ':')`): a muted
+            // branch head and an accent hash tail. The halves stay
+            // copy-contiguous (inline-block segments flow), and the
+            // renderer-level segmentation is pinned by
+            // test_fallback_identity_renders_the_spa_two_segment_pair below —
+            // the door-level identity test stays halves-based because a
+            // shell lane carries the identity in the init JSON instead.
+            let identity = pair_tag("", &split_last(&binary.hash_short, ':'));
             rows.push_str(&format!(
                 r#"<div class="hk-status-row hk-status-row--info"><span class="hk-status-row__chip"></span><div class="hk-status-row__body"><span class="hk-status-row__title">{name}</span><span class="hk-status-row__status">{time}</span></div><div class="hk-status-row__action"><span class="mk-binary-actions">{identity}</span></div></div>"#,
                 name = html_escape(&binary.name),
@@ -2082,6 +2091,19 @@ fn split_path(value: &str) -> Vec<String> {
     match value.rsplit_once('/') {
         Some((head, tail)) if !head.is_empty() && !tail.is_empty() => {
             vec![format!("{head}/"), tail.to_string()]
+        }
+        _ => vec![value.to_string()],
+    }
+}
+
+/// `branch:hash` → the two halves (single element when there is no separator
+/// on the left of the tail). The separator stays with the head so the
+/// rendered text still reads as one value (`master:` + `1bf2ab8`) instead of
+/// two adjacent tokens that run together when copied.
+fn split_last(value: &str, sep: char) -> Vec<String> {
+    match value.rsplit_once(sep) {
+        Some((head, tail)) if !head.is_empty() && !tail.is_empty() => {
+            vec![format!("{head}{sep}"), tail.to_string()]
         }
         _ => vec![value.to_string()],
     }
@@ -2652,9 +2674,15 @@ mod tests {
             .text()
             .await
             .unwrap();
+        // The identity is stated on BOTH surfaces this door can serve: the
+        // SPA shell carries it in the init JSON, the fallback page in the
+        // two-segment pair — so this door-level assertion stays halves-based
+        // and surface-agnostic. The fallback's segmentation itself is pinned
+        // by test_fallback_identity_renders_the_spa_two_segment_pair below.
         assert!(
-            first.contains("master:c350cb4"),
-            "landing page must state the binary's family identity"
+            first.contains("master:") && first.contains("c350cb4"),
+            "landing page must state the binary's family identity \
+             (branch head + hash tail)"
         );
 
         // A deploy swaps the binary (same length, later mtime): the NEXT
@@ -2675,8 +2703,11 @@ mod tests {
             .text()
             .await
             .unwrap();
-        assert!(second.contains("master:ddddddd"));
-        assert!(!second.contains("master:c350cb4"));
+        assert!(second.contains("master:") && second.contains("ddddddd"));
+        assert!(
+            !second.contains("c350cb4"),
+            "stale hash must not survive the swap"
+        );
         std::fs::remove_file(&path).ok();
     }
 
@@ -5102,6 +5133,15 @@ mod tests {
     /// exactly once (a caller that pre-escaped would double-escape).
     #[test]
     fn test_pair_tag_segments_and_escaping() {
+        // The binary identity splits branch:hash the same way the SPA does
+        // (muted branch head, accent hash tail), so both surfaces render the
+        // identical segmentation.
+        assert_eq!(
+            split_last("master:c350cb4", ':'),
+            vec!["master:", "c350cb4"]
+        );
+        assert_eq!(split_last("noseparator", ':'), vec!["noseparator"]);
+        assert_eq!(split_last("0.0.0.0:", ':'), vec!["0.0.0.0:"]);
         assert_eq!(split_path("/srv/bin/"), vec!["/srv/bin/"]);
         assert_eq!(
             split_path("/srv/celestia/chest-demo/chest-demo"),
@@ -5135,6 +5175,53 @@ mod tests {
         assert!(html.contains("y&gt;d"), "tail segment escaped");
         assert!(!html.contains("&amp;amp;"), "no double escaping");
         assert!(!html.contains("<c"), "no raw tag survives");
+    }
+
+    /// The SPA init payload exposes the door kind so the SPA can render the
+    /// 当前任务 row on supervisor doors exactly like the fallback renderer
+    /// (whose task row is gated on the same `serve_backend.is_none()`).
+    #[tokio::test]
+    async fn test_spa_init_exposes_the_supervisor_bit() {
+        let mut backend_door = test_state("http://127.0.0.1:1", "1");
+        backend_door.serve_backend = Some("http://127.0.0.1:1".to_string());
+        let payload = build_spa_init(&backend_door, "en", true).await;
+        assert_eq!(
+            payload["supervisor"],
+            serde_json::json!(false),
+            "a backend door is not a supervisor"
+        );
+
+        let mut supervisor_door = test_state("http://127.0.0.1:1", "1");
+        supervisor_door.serve_backend = None;
+        let payload = build_spa_init(&supervisor_door, "en", true).await;
+        assert_eq!(
+            payload["supervisor"],
+            serde_json::json!(true),
+            "a door without a --serve backend supervises its own command"
+        );
+    }
+
+    /// The fallback page renders the binary identity as the SPA's two
+    /// segment blocks — muted branch head, accent hash tail. Pinned at the
+    /// renderer level so a revert to one flat segment dies red; the door
+    /// level identity test above must stay halves-based because a shell
+    /// lane carries the identity in the init JSON instead.
+    #[tokio::test]
+    async fn test_fallback_identity_renders_the_spa_two_segment_pair() {
+        let path = temp_binary("pair");
+        std::fs::write(&path, format!("{:<96}", "0.1.0 master:e1f2a3b")).unwrap();
+        let mut state = fallback_state(InfoStatus::Landing, None, BackendState::Unknown);
+        state.binary_programs = vec![path.to_string_lossy().into_owned()];
+        let html = render_fallback_page(get_i18n("en"), "en", &state, true).await;
+        assert!(
+            html.contains("<span class=\"mk-seg mk-seg--muted\">master:</span>"),
+            "branch head must be its own muted block"
+        );
+        assert!(
+            html.contains("<span class=\"mk-seg mk-seg--accent\">e1f2a3b</span>"),
+            "hash tail must be its own accent block"
+        );
+        std::fs::remove_file(&path).ok();
     }
 
     /// The fallback page's state/badge mapping and the auto-refresh rule.

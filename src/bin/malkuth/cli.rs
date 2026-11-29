@@ -192,7 +192,6 @@ pub struct Args {
 
     /// Keep at most N dump files per database (default: 14).
     #[arg(long = "db-backup-retain", default_value = "14")]
-    #[arg(long = "db-backup-retain", default_value = "14")]
     pub db_backup_retain: usize,
 
     /// Encrypt every dump with `age -r <RECIPIENT>` (writes `.dump.age`).
@@ -252,6 +251,22 @@ impl ProxySpec {
     pub fn backend_ports(&self) -> impl Iterator<Item = u16> {
         (self.range_lo..=self.range_hi).filter(move |p| *p != self.public_port)
     }
+
+    /// The landing page's proxy line, built at the string's birthplace. The
+    /// public side always reads `0.0.0.0:PORT` (the door's bind host is an
+    /// operator concern the page never carried), and the backend range
+    /// collapses a single-port range to its port alone (`→ 3005`) while a
+    /// real multi-port range keeps the `lo-hi` spelling (`→ 3005-3010`).
+    /// Both landing surfaces render this string verbatim, so the collapse
+    /// has to happen HERE — the downstream parsers only split at the arrow.
+    pub fn endpoint_label(&self) -> String {
+        let backend = if self.range_lo == self.range_hi {
+            self.range_lo.to_string()
+        } else {
+            format!("{}-{}", self.range_lo, self.range_hi)
+        };
+        format!("0.0.0.0:{} → {}", self.public_port, backend)
+    }
 }
 
 #[cfg(test)]
@@ -272,6 +287,21 @@ mod tests {
     fn parse_rejects_bad() {
         assert!(ProxySpec::parse("3000").is_err());
         assert!(ProxySpec::parse("3000:4000-3999").is_err());
+    }
+
+    /// The landing page's proxy line: a single-port range reads as its port
+    /// alone (`→ 3005`, never `3005-3005`) and only a real range keeps
+    /// `lo-hi`. Pins the birthplace collapse — PR #219's mutation round
+    /// showed a revert here used to go unnoticed by a fully green suite.
+    #[test]
+    fn endpoint_label_collapses_a_single_port_range() {
+        let s = ProxySpec::parse("3095:3005-3005").unwrap();
+        assert_eq!(s.endpoint_label(), "0.0.0.0:3095 → 3005");
+        let s = ProxySpec::parse("3095:3005-3010").unwrap();
+        assert_eq!(s.endpoint_label(), "0.0.0.0:3095 → 3005-3010");
+        // The public side stays `0.0.0.0:` regardless of the range shape.
+        let s = ProxySpec::parse("8080:8080-8081").unwrap();
+        assert_eq!(s.endpoint_label(), "0.0.0.0:8080 → 8080-8081");
     }
 
     /// Pin the busy-wait contract: the flag defaults to 120 (wait up to two
