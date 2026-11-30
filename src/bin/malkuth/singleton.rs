@@ -235,8 +235,10 @@ pub fn acquire(proxy_port: u16) -> Result<SingletonGuard, SingletonError> {
 }
 
 fn lock_dir_path() -> PathBuf {
-    if let Ok(dir) = std::env::var("MALKUTH_LOCK_DIR") {
-        return PathBuf::from(dir);
+    // `lock.dir` in the configuration file; the old `MALKUTH_LOCK_DIR`
+    // environment name deliberately no longer serves it.
+    if let Some(dir) = malkuth::deployment::lock_dir() {
+        return dir;
     }
     #[cfg(unix)]
     {

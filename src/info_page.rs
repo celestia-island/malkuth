@@ -927,7 +927,12 @@ pub(crate) fn resolve_max_proxy_body_bytes(raw: Option<&str>) -> usize {
 /// The effective cap for this process.
 pub(crate) fn max_proxy_body_bytes() -> usize {
     *MAX_PROXY_BODY_BYTES.get_or_init(|| {
-        resolve_max_proxy_body_bytes(std::env::var(MAX_PROXY_BODY_BYTES_ENV).ok().as_deref())
+        // From `proxy.max_body_bytes` in the configuration file, falling back
+        // to the environment slot this key keeps on purpose (two live services
+        // pin 16 MiB through a drop-in — see `crate::deployment`'s module docs).
+        let configured = crate::deployment::max_body_bytes_raw()
+            .or_else(|| std::env::var(MAX_PROXY_BODY_BYTES_ENV).ok());
+        resolve_max_proxy_body_bytes(configured.as_deref())
     })
 }
 

@@ -154,6 +154,20 @@ impl tracing_subscriber::fmt::time::FormatTime for MalkuthTimer {
 
 #[tokio::main]
 async fn main() {
+    // One configuration file, read before anything else so a malformed or
+    // undecryptable one aborts startup instead of degrading to defaults.
+    match malkuth::deployment::load() {
+        Ok(store) => {
+            if malkuth::deployment::install(store).is_err() {
+                eprintln!("malkuth: configuration installed twice; ignoring the second");
+            }
+        }
+        Err(error) => {
+            eprintln!("malkuth: configuration refused: {error}");
+            std::process::exit(78); // EX_CONFIG
+        }
+    }
+
     // One rustls provider for every TLS client in this process (reqwest is
     // built with `rustls-no-provider` so aws-lc-sys stays out of the graph).
     #[cfg(any(feature = "cli", feature = "mcp"))]

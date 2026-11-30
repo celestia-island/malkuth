@@ -871,10 +871,10 @@ fn unix_now() -> u64 {
 pub fn global() -> &'static ApprovalRegistry {
     static REGISTRY: std::sync::OnceLock<ApprovalRegistry> = std::sync::OnceLock::new();
     REGISTRY.get_or_init(|| {
-        let configured = std::env::var("MALKUTH_GATE_JOURNAL")
-            .ok()
-            .map(|p| p.trim().to_string())
-            .filter(|p| !p.is_empty());
+        // Configured through `gate.journal` in the configuration file; the
+        // old `MALKUTH_GATE_JOURNAL` environment name deliberately no longer
+        // serves it (see `crate::deployment`'s module docs for the cut).
+        let configured = crate::deployment::journal_path();
         registry_from_journal_path(configured.as_deref())
     })
 }

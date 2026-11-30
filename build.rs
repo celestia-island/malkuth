@@ -99,14 +99,14 @@ fn main() {
             .and_then(|m| m.modified())
             .ok();
         let youngest_src = youngest_mtime(&landing.join("src"));
-        if let (Some(dist_mtime), Some(youngest_src)) = (dist_mtime, youngest_src) {
-            if dist_mtime < youngest_src {
-                panic!(
-                    "landing_page artifacts are STALE (older than packages/landing_page/src) \
-                     and the rebuild did not succeed — refusing to embed a build that lags the \
-                     sources (run `cd packages/landing_page && pnpm install && pnpm build`)"
-                );
-            }
+        if let (Some(dist_mtime), Some(youngest_src)) = (dist_mtime, youngest_src)
+            && dist_mtime < youngest_src
+        {
+            panic!(
+                "landing_page artifacts are STALE (older than packages/landing_page/src) \
+                 and the rebuild did not succeed — refusing to embed a build that lags the \
+                 sources (run `cd packages/landing_page && pnpm install && pnpm build`)"
+            );
         }
     }
 
