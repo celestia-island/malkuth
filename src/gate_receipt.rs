@@ -9,8 +9,9 @@
 //! returning `Err` is the sink's veto (`Err ⇒ 拒绝兑现`), the registry then
 //! un-spends the approval so the caller can retry once the sink recovers.
 //!
-//! Persistence is opt-in by deployment: `MALKUTH_GATE_JOURNAL` names a JSONL
-//! file. Without it the process falls back to an in-memory sink — same
+//! Persistence is opt-in by deployment: the `gate.journal` key in the
+//! configuration file names a JSONL file. Without it the process falls back
+//! to an in-memory sink — same
 //! semantics while the process lives, nothing survives a restart (this is the
 //! pre-P1 status quo, kept for tests and non-supervisor embedders). Blocks
 //! replayed from the journal at construction are what `rehydrate_blocks`

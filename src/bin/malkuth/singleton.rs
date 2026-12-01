@@ -9,7 +9,9 @@
 //! - Working directory
 //!
 //! Lock directory defaults to /tmp/malkuth-locks (Unix) / %TEMP%\malkuth-locks
-//! (Windows). Override via MALKUTH_LOCK_DIR environment variable.
+//! (Windows). Override via the `lock.dir` key in the configuration file
+//! (`MALKUTH_CONFIG`; the retired `MALKUTH_LOCK_DIR` env name no longer feeds
+//! it).
 //!
 //! - Same binary mtime → refuses to start.
 //! - Different mtime → SIGTERM old, wait, SIGKILL, proceed.

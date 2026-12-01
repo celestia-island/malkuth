@@ -861,7 +861,8 @@ fn unix_now() -> u64 {
 /// from), so one registry per server process is the whole contract. Defaults:
 /// 100 entries, 300 s TTL.
 ///
-/// Durability is deployment-wired: `MALKUTH_GATE_JOURNAL` names a JSONL file
+/// Durability is deployment-wired: the `gate.journal` config key names a JSONL
+/// file
 /// and the registry replays its blocks at construction (`rehydrate_blocks`)
 /// and appends every spend/block/refusal there — a spend whose receipt cannot
 /// be persisted refuses the action. Without the variable the registry falls
