@@ -53,7 +53,7 @@ fn base64_encode(bytes: &[u8]) -> String {
             out.push(CHARS[(n & 63) as usize] as char);
         }
     }
-    while out.len() % 4 != 0 {
+    while !out.len().is_multiple_of(4) {
         out.push('=');
     }
     out
@@ -138,10 +138,11 @@ pub fn collect_binary_info(program: &str) -> Option<BinaryInfo> {
     let path = std::path::PathBuf::from(program);
     let metadata = std::fs::metadata(&path).ok()?;
     let modified = metadata.modified().ok()?;
-    if let Some(cache) = BINARY_INFO_CACHE.lock().unwrap().get(program) {
-        if cache.0 == modified && cache.1 == metadata.len() {
-            return Some(cache.2.clone());
-        }
+    if let Some(cache) = BINARY_INFO_CACHE.lock().unwrap().get(program)
+        && cache.0 == modified
+        && cache.1 == metadata.len()
+    {
+        return Some(cache.2.clone());
     }
 
     let name = path
@@ -336,7 +337,7 @@ fn base32_encode(bytes: &[u8]) -> String {
     if bits > 0 {
         out.push(BASE32_ALPHABET[((buffer << (5 - bits)) & 31) as usize] as char);
     }
-    while out.len() % 8 != 0 {
+    while !out.len().is_multiple_of(8) {
         out.push('=');
     }
     out
@@ -366,13 +367,13 @@ fn detect_install_method() -> &'static str {
         static C: &str = "cargo";
         return C;
     }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Ok(p) = exe.canonicalize() {
-            let s = p.to_string_lossy();
-            if s.contains("/node_modules/") || s.contains("\\node_modules\\") {
-                static N: &str = "npm";
-                return N;
-            }
+    if let Ok(exe) = std::env::current_exe()
+        && let Ok(p) = exe.canonicalize()
+    {
+        let s = p.to_string_lossy();
+        if s.contains("/node_modules/") || s.contains("\\node_modules\\") {
+            static N: &str = "npm";
+            return N;
         }
     }
     if let Ok(path) = std::env::var("PATH") {
@@ -430,10 +431,10 @@ pub fn info_router(
         // already knows whether the backend is reachable (no Unknown window)
         // and which build the backend currently serves.
         let initial = probe_backend(&url);
-        if let Some(e) = probe_backend_epoch(&url) {
-            if let Ok(mut w) = epoch_arc.try_write() {
-                *w = e;
-            }
+        if let Some(e) = probe_backend_epoch(&url)
+            && let Ok(mut w) = epoch_arc.try_write()
+        {
+            *w = e;
         }
         if let Ok(mut w) = state_arc.try_write() {
             *w = initial;
@@ -1546,10 +1547,10 @@ async fn proxy_to_backend_parts(
     // Past the cap there is no body to hand on. The browser already got a
     // 101 from the backend would be the only alternative; a refusal answer
     // is what the door hands every streaming caller.
-    if let Some(len) = resp.content_length() {
-        if len > MAX_PROXY_RESPONSE_BYTES {
-            return Err(ProxyRefusal::Unavailable);
-        }
+    if let Some(len) = resp.content_length()
+        && len > MAX_PROXY_RESPONSE_BYTES
+    {
+        return Err(ProxyRefusal::Unavailable);
     }
     let resp_body = resp.bytes().await.map_err(|_| ProxyRefusal::Unavailable)?;
     if resp_body.len() as u64 > MAX_PROXY_RESPONSE_BYTES {
@@ -1718,10 +1719,10 @@ fn probe_message(i18n: &HashMap<String, String>, probe_key: &str, message: &str)
     if !message.is_empty() {
         return message.to_string();
     }
-    if let Some(localized) = i18n.get(probe_key) {
-        if !localized.is_empty() {
-            return localized.clone();
-        }
+    if let Some(localized) = i18n.get(probe_key)
+        && !localized.is_empty()
+    {
+        return localized.clone();
     }
     DEFAULTS
         .iter()
@@ -4571,11 +4572,10 @@ mod tests {
             if let Some(e) = stamp
                 .strip_prefix("__malkuth_nonce=")
                 .and_then(|rest| rest.split(';').next())
+                && e != epoch
             {
-                if e != epoch {
-                    new_epoch = Some(e.to_string());
-                    break;
-                }
+                new_epoch = Some(e.to_string());
+                break;
             }
         }
         let new_epoch = new_epoch.expect("probe loop must observe the rebuilt document token");

@@ -827,10 +827,10 @@ pub fn validate_drain_request(
         return Err(DrainAuthError::InvalidRequest);
     }
 
-    if let Some(budget) = drain_budget_secs {
-        if budget == 0 || budget > 300 {
-            return Err(DrainAuthError::InvalidBudget(budget));
-        }
+    if let Some(budget) = drain_budget_secs
+        && (budget == 0 || budget > 300)
+    {
+        return Err(DrainAuthError::InvalidBudget(budget));
     }
 
     // The spend's authorization budget (v2): an explicit library budget is

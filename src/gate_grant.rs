@@ -211,7 +211,7 @@ pub fn encode_hex(bytes: &[u8]) -> String {
 /// encoders, which only emit lowercase).
 #[must_use]
 pub fn decode_hex(s: &str) -> Option<Vec<u8>> {
-    if s.len() % 2 != 0 {
+    if !s.len().is_multiple_of(2) {
         return None;
     }
     fn hex_val(c: u8) -> Option<u8> {

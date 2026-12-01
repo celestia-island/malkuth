@@ -92,9 +92,11 @@ pub fn load() -> Result<ConfigStore, ConfigError> {
 /// Install the store for the process. Call once, early.
 ///
 /// Returns the store back when one was already installed, so the caller can
-/// tell "someone else won" from "install failed".
-pub fn install(store: ConfigStore) -> Result<(), ConfigStore> {
-    STORE.set(store)
+/// tell "someone else won" from "install failed". (`Option` rather than
+/// `Result`: `ConfigStore` is a large value and clippy's `result_large_err`
+/// forbids shipping it inside an `Err`.)
+pub fn install(store: ConfigStore) -> Option<ConfigStore> {
+    STORE.set(store).err()
 }
 
 /// The installed store, if [`install`] ran.

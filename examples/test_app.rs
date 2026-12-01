@@ -517,7 +517,7 @@ fn base64_encode(data: &[u8]) -> String {
             out.push(CHARS[(n & 63) as usize] as char);
         }
     }
-    while out.len() % 4 != 0 {
+    while !out.len().is_multiple_of(4) {
         out.push('=');
     }
     out

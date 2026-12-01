@@ -79,10 +79,10 @@ fn snapshot_mtimes(paths: &[PathBuf]) -> HashMap<PathBuf, std::time::SystemTime>
                     let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
                     if is_dir {
                         stack.push(path);
-                    } else if let Ok(meta) = entry.metadata() {
-                        if let Ok(mtime) = meta.modified() {
-                            map.insert(path, mtime);
-                        }
+                    } else if let Ok(meta) = entry.metadata()
+                        && let Ok(mtime) = meta.modified()
+                    {
+                        map.insert(path, mtime);
                     }
                 }
             }
@@ -158,7 +158,7 @@ async fn main() {
     // undecryptable one aborts startup instead of degrading to defaults.
     match malkuth::deployment::load() {
         Ok(store) => {
-            if malkuth::deployment::install(store).is_err() {
+            if malkuth::deployment::install(store).is_some() {
                 eprintln!("malkuth: configuration installed twice; ignoring the second");
             }
         }
@@ -394,40 +394,39 @@ async fn main() {
     ));
     Arc::clone(&manager).run().await;
 
-    if let Some(state) = proxy_state {
-        if let Some(spec) = proxy_spec {
-            let public: SocketAddr = format!("{}:{}", args.host, spec.public_port)
-                .parse()
-                .unwrap_or_else(|e| {
-                    error!("invalid proxy bind address: {e}");
-                    std::process::exit(2);
-                });
-            let proxy_type = args.proxy_type.clone();
-            let _ipc_path = args.ipc_path.clone();
-            tokio::spawn(async move {
-                match proxy_type.as_str() {
-                    #[cfg(feature = "ws")]
-                    "ws" => {
-                        if let Err(e) = ws_proxy::run_ws_proxy(public, state, HashMap::new()).await
-                        {
-                            error!(error = %e, "ws proxy stopped");
-                        }
-                    }
-                    #[cfg(feature = "ipc")]
-                    "ipc" => {
-                        let path = _ipc_path.unwrap_or_else(|| "/tmp/malkuth-proxy.sock".into());
-                        if let Err(e) = ipc_proxy::run_ipc_proxy(&path, state).await {
-                            error!(error = %e, "ipc proxy stopped");
-                        }
-                    }
-                    _ => {
-                        if let Err(e) = proxy::run_proxy(public, state).await {
-                            error!(error = %e, "tcp proxy stopped");
-                        }
+    if let Some(state) = proxy_state
+        && let Some(spec) = proxy_spec
+    {
+        let public: SocketAddr = format!("{}:{}", args.host, spec.public_port)
+            .parse()
+            .unwrap_or_else(|e| {
+                error!("invalid proxy bind address: {e}");
+                std::process::exit(2);
+            });
+        let proxy_type = args.proxy_type.clone();
+        let _ipc_path = args.ipc_path.clone();
+        tokio::spawn(async move {
+            match proxy_type.as_str() {
+                #[cfg(feature = "ws")]
+                "ws" => {
+                    if let Err(e) = ws_proxy::run_ws_proxy(public, state, HashMap::new()).await {
+                        error!(error = %e, "ws proxy stopped");
                     }
                 }
-            });
-        }
+                #[cfg(feature = "ipc")]
+                "ipc" => {
+                    let path = _ipc_path.unwrap_or_else(|| "/tmp/malkuth-proxy.sock".into());
+                    if let Err(e) = ipc_proxy::run_ipc_proxy(&path, state).await {
+                        error!(error = %e, "ipc proxy stopped");
+                    }
+                }
+                _ => {
+                    if let Err(e) = proxy::run_proxy(public, state).await {
+                        error!(error = %e, "tcp proxy stopped");
+                    }
+                }
+            }
+        });
     }
 
     let build_progress: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
@@ -458,12 +457,11 @@ async fn main() {
         let rx = watcher::spawn(args.watch.clone(), args.debounce);
         pipeline::forward_file_triggers(rx, trig_tx.clone());
     }
-    if let Some(spec) = &args.watch_remote {
-        if let Err(e) = pipeline::spawn_remote_poller(spec, args.remote_poll_secs, trig_tx.clone())
-        {
-            error!("{e}");
-            std::process::exit(2);
-        }
+    if let Some(spec) = &args.watch_remote
+        && let Err(e) = pipeline::spawn_remote_poller(spec, args.remote_poll_secs, trig_tx.clone())
+    {
+        error!("{e}");
+        std::process::exit(2);
     }
     drop(trig_tx);
 
@@ -485,11 +483,11 @@ async fn main() {
             while let Some(trigger) = trig_rx.recv().await {
                 // Manual-deploy handshake: a present pause file skips the
                 // whole trigger (build and restart).
-                if let Some(p) = &pause_file {
-                    if p.exists() {
-                        info!(path = %p.display(), "pause file present, skipping trigger");
-                        continue;
-                    }
+                if let Some(p) = &pause_file
+                    && p.exists()
+                {
+                    info!(path = %p.display(), "pause file present, skipping trigger");
+                    continue;
                 }
                 // Failure backoff: triggers arriving inside the window are
                 // dropped; the next file change or remote poll retries.
@@ -545,19 +543,19 @@ async fn main() {
                         break;
                     }
                 }
-                if failure.is_none() {
-                    if let Some(cmd) = &install_cmd {
-                        info!(cmd, "install hook start");
-                        let hook = pipeline::BuildStage {
-                            name: Some("install".to_string()),
-                            cmd: cmd.clone(),
-                        };
-                        if let Err(e) =
-                            pipeline::run_shell_stage(Some(&hook), cmd, &envs, &bp, &bl).await
-                        {
-                            warn!(cmd, error = %e, "install hook failed");
-                            failure = Some(format!("install: {e}"));
-                        }
+                if failure.is_none()
+                    && let Some(cmd) = &install_cmd
+                {
+                    info!(cmd, "install hook start");
+                    let hook = pipeline::BuildStage {
+                        name: Some("install".to_string()),
+                        cmd: cmd.clone(),
+                    };
+                    if let Err(e) =
+                        pipeline::run_shell_stage(Some(&hook), cmd, &envs, &bp, &bl).await
+                    {
+                        warn!(cmd, error = %e, "install hook failed");
+                        failure = Some(format!("install: {e}"));
                     }
                 }
 

@@ -80,10 +80,10 @@ impl Ring {
         let n = self.points.len();
         for off in 0..n {
             let (_, i) = self.points[(start + off) % n];
-            if let Some(b) = self.backends.get(i) {
-                if !exclude.contains(&b.addr) {
-                    return Some(b);
-                }
+            if let Some(b) = self.backends.get(i)
+                && !exclude.contains(&b.addr)
+            {
+                return Some(b);
             }
         }
         None

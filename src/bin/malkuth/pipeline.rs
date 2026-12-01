@@ -307,12 +307,12 @@ pub fn spawn_remote_poller(
         loop {
             match probe_remote(&url, &r#ref).await {
                 Ok(sha) => {
-                    if let Some(prev) = &baseline {
-                        if *prev != sha {
-                            info!(url = %url, r#ref, from = %prev, to = %sha, "remote ref moved");
-                            if tx.send(Trigger::Remote(sha.clone())).await.is_err() {
-                                break;
-                            }
+                    if let Some(prev) = &baseline
+                        && *prev != sha
+                    {
+                        info!(url = %url, r#ref, from = %prev, to = %sha, "remote ref moved");
+                        if tx.send(Trigger::Remote(sha.clone())).await.is_err() {
+                            break;
                         }
                     }
                     baseline = Some(sha);
