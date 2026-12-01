@@ -145,6 +145,29 @@ static STORE: OnceLock<ConfigStore> = OnceLock::new();
 mod tests {
     use super::*;
 
+    /// `load()` must REFUSE a malformed file — the exit-78 contract main
+    /// relies on. R2 flagged that this contract had no unit-level guard (the
+    /// negative controls all build stores directly via the builder).
+    #[test]
+    fn load_refuses_a_malformed_file_instead_of_degrading() {
+        let dir = std::env::temp_dir().join("malkuth-config-refuse-malformed");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("scratch dir");
+        let path = dir.join("malkuth.toml");
+        std::fs::write(&path, "this is not toml at all [[[").expect("write");
+        let saved = std::env::var(CONFIG_ENV).ok();
+        unsafe { std::env::set_var(CONFIG_ENV, &path) };
+        let outcome = load();
+        match saved {
+            Some(v) => unsafe { std::env::set_var(CONFIG_ENV, v) },
+            None => unsafe { std::env::remove_var(CONFIG_ENV) },
+        }
+        assert!(
+            outcome.is_err(),
+            "a malformed file must refuse the load — never degrade to defaults"
+        );
+    }
+
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("malkuth-config-{name}"));
         let _ = std::fs::remove_dir_all(&dir);

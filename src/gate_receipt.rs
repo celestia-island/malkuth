@@ -121,8 +121,8 @@ pub trait ReceiptSink: Send + Sync {
 }
 
 /// The in-process sink: same semantics as the file journal while the process
-/// lives, nothing survives a restart. This is the default when
-/// `MALKUTH_GATE_JOURNAL` is unset, and the test double everywhere else.
+/// lives, nothing survives a restart. This is the default when the
+/// `gate.journal` config key is unset, and the test double everywhere else.
 #[derive(Default)]
 pub struct MemoryReceiptSink {
     state: Mutex<MemoryState>,
