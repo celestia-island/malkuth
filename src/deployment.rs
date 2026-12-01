@@ -143,6 +143,9 @@ static STORE: OnceLock<ConfigStore> = OnceLock::new();
 
 #[cfg(test)]
 mod tests {
+    // The env is process-global: the tests here that touch MALKUTH_CONFIG or
+    // MAX_BODY_ENV serialise on this lock.
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     use super::*;
 
     /// `load()` must REFUSE a malformed file — the exit-78 contract main
@@ -150,6 +153,7 @@ mod tests {
     /// negative controls all build stores directly via the builder).
     #[test]
     fn load_refuses_a_malformed_file_instead_of_degrading() {
+        let _env = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join("malkuth-config-refuse-malformed");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("scratch dir");
@@ -237,6 +241,7 @@ mod tests {
     #[test]
     fn the_body_cap_keeps_its_environment_slot_on_purpose() {
         // MUT:maxbody-env-slot-dropped (removing `.env(..)` reds this).
+        let _env = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = scratch("body-cap");
         let path = dir.join("malkuth.toml");
         std::fs::write(&path, "[gate]\n").expect("write");
@@ -256,6 +261,7 @@ mod tests {
 
     #[test]
     fn the_file_wins_over_the_body_cap_environment() {
+        let _env = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = scratch("body-cap-file");
         let path = dir.join("malkuth.toml");
         std::fs::write(&path, "[proxy]\nmax_body_bytes = \"2097152\"\n").expect("write");
