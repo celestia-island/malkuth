@@ -3,7 +3,7 @@ name = "malkuth"
 description = "A composable service-supervision toolkit for Rust"
 version = "0.7.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.94"
 authors = ["langyo <langyo.china@gmail.com>"]
 license-file = "LICENSE"
 repository = "https://github.com/celestia-island/malkuth"
@@ -104,6 +104,10 @@ reqwest = { version = "^0.13", optional = true, default-features = false, featur
 # rustls-platform-verifier). One provider feature, so rustls resolves it
 # as the process default without an explicit install call.
 rustls = { version = "^0.23", optional = true, default-features = false, features = ["ring", "std", "tls12"] }
+
+# The family configuration facility (kirino). One explicit file, values
+# optionally age-encrypted, unknown keys refused.
+kirino-config = "^0.9"
 
 [target.'cfg(unix)'.dependencies]
 libc = "^0.2"

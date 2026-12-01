@@ -57,12 +57,11 @@ impl LockGuard for LeaseGuard {
             let _ = h.join();
         }
         // Remove the lease only if we still own it.
-        if let Ok(content) = std::fs::read(&self.path) {
-            if let Ok(rec) = serde_json::from_slice::<LeaseRecord>(&content) {
-                if rec.owner == self.owner {
-                    let _ = std::fs::remove_file(&self.path);
-                }
-            }
+        if let Ok(content) = std::fs::read(&self.path)
+            && let Ok(rec) = serde_json::from_slice::<LeaseRecord>(&content)
+            && rec.owner == self.owner
+        {
+            let _ = std::fs::remove_file(&self.path);
         }
     }
 }
@@ -75,12 +74,11 @@ impl Drop for LeaseGuard {
         }
         // Clean up the lease file if we still own it (covers abandoned/panicked
         // guards, not just an explicit release()).
-        if let Ok(content) = std::fs::read(&self.path) {
-            if let Ok(rec) = serde_json::from_slice::<LeaseRecord>(&content) {
-                if rec.owner == self.owner {
-                    let _ = std::fs::remove_file(&self.path);
-                }
-            }
+        if let Ok(content) = std::fs::read(&self.path)
+            && let Ok(rec) = serde_json::from_slice::<LeaseRecord>(&content)
+            && rec.owner == self.owner
+        {
+            let _ = std::fs::remove_file(&self.path);
         }
     }
 }
@@ -180,13 +178,13 @@ impl CoordinationLock for LeaseLock {
 /// Try to claim the lease at `path` for `owner` with `ttl`. Returns true if we
 /// now own it. CAS via atomic temp-file rename; re-read to confirm we won.
 fn try_take(path: &Path, owner: &str, ttl: Duration) -> Result<bool, LockError> {
-    if let Ok(content) = std::fs::read(path) {
-        if let Ok(rec) = serde_json::from_slice::<LeaseRecord>(&content) {
-            if rec.expires_at_ms > now_ms() && rec.owner != owner {
-                // Live lease held by someone else.
-                return Ok(false);
-            }
-        }
+    if let Ok(content) = std::fs::read(path)
+        && let Ok(rec) = serde_json::from_slice::<LeaseRecord>(&content)
+        && rec.expires_at_ms > now_ms()
+        && rec.owner != owner
+    {
+        // Live lease held by someone else.
+        return Ok(false);
     }
     // Expired or absent — (re)claim it.
     let rec = LeaseRecord {
@@ -195,10 +193,10 @@ fn try_take(path: &Path, owner: &str, ttl: Duration) -> Result<bool, LockError> 
     };
     write_atomic(path, &rec)?;
     // Confirm we won the race.
-    if let Ok(content) = std::fs::read(path) {
-        if let Ok(rec) = serde_json::from_slice::<LeaseRecord>(&content) {
-            return Ok(rec.owner == owner);
-        }
+    if let Ok(content) = std::fs::read(path)
+        && let Ok(rec) = serde_json::from_slice::<LeaseRecord>(&content)
+    {
+        return Ok(rec.owner == owner);
     }
     Ok(false)
 }

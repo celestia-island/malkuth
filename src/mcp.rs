@@ -892,13 +892,12 @@ impl Server {
             .and_then(|s| s.pid.map(u64::from).zip(s.starttime));
         if let Some(expected) =
             registry.attested_identity(&proposal_id, &args.worker_id, GateAction::Restart)
+            && live_identity != Some(expected)
         {
-            if live_identity != Some(expected) {
-                return Self::error_payload(
-                    DrainAuthError::Unattested.code(),
-                    "the live worker identity does not match the grant's attested (pid, starttime)",
-                );
-            }
+            return Self::error_payload(
+                DrainAuthError::Unattested.code(),
+                "the live worker identity does not match the grant's attested (pid, starttime)",
+            );
         }
         // Atomic accept: settle → pending check → budget check → record, all
         // in one critical section, so two concurrent calls cannot both win.
@@ -1385,10 +1384,10 @@ fn detect_proxy() -> Option<reqwest::Proxy> {
     for var in candidates {
         if let Ok(val) = std::env::var(var) {
             let trimmed = val.trim();
-            if !trimmed.is_empty() {
-                if let Ok(proxy) = reqwest::Proxy::all(trimmed) {
-                    return Some(proxy);
-                }
+            if !trimmed.is_empty()
+                && let Ok(proxy) = reqwest::Proxy::all(trimmed)
+            {
+                return Some(proxy);
             }
         }
     }

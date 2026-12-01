@@ -202,8 +202,8 @@ async fn conn_task(
                                 continue;
                             }
                         };
-                        if let Id::Num(id) = resp.id {
-                            if let Some(tx) = pending.remove(&id) {
+                        if let Id::Num(id) = resp.id
+                            && let Some(tx) = pending.remove(&id) {
                                 let r = if let Some(err) = resp.error {
                                     Err(err)
                                 } else {
@@ -211,7 +211,6 @@ async fn conn_task(
                                 };
                                 let _ = tx.send(r);
                             }
-                        }
                     }
                     Ok(None) => {
                         debug!("connection closed by peer");
