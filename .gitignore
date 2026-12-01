@@ -16,3 +16,5 @@ node_modules/
 packages/*/node_modules
 packages/*/pnpm-lock.yaml
 packages/*/pnpm-workspace.yaml
+# mimosa security-scan state
+.mimosa/
