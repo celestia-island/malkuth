@@ -626,11 +626,11 @@ async fn main() {
                 std::process::exit(2);
             });
         let version = DEFAULT_VERSION.to_string();
-        let watch = args
-            .watch
-            .iter()
-            .map(|p| p.display().to_string())
-            .collect::<Vec<_>>();
+        // The watched paths stay with the watcher (`watch_paths` below); the
+        // info page no longer receives them at all — 2026-12-02 ruling: the
+        // door surface never discloses host filesystem topology, in any
+        // mode. (`--release` keeps gating the remaining details, e.g. the
+        // proxy line.)
         // The proxy line is built at its birthplace (single-port collapse
         // pinned by `endpoint_label`'s tests in cli.rs); the landing page
         // renders it verbatim on both surfaces.
@@ -659,7 +659,6 @@ async fn main() {
             let router = malkuth::info_page::info_router(
                 version,
                 status,
-                if show_details { watch } else { vec![] },
                 if show_details { proxy } else { None },
                 binary_programs,
                 serve_backend,
