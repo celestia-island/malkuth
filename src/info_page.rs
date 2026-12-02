@@ -102,11 +102,16 @@ pub enum InfoStatus {
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct BinaryInfo {
     pub name: String,
-    pub path: String,
     pub compile_time: String,
     pub hash: String,
     #[serde(rename = "hash_short")]
     pub hash_short: String,
+    // NOTE: deliberately NO `path` field. The supervised binary's absolute
+    // host path used to ride this struct into the SPA init JSON on the
+    // public door page — same disclosure class as `watch_paths` (2026-12-02
+    // ruling: the wire exposes build identity, not host filesystem
+    // topology). Neither render surface ever consumed it. The cache key
+    // (`program`) keeps the resolution path; it never serializes.
 }
 
 /// One cached collect: the binary's (mtime, size) when it was resolved,
@@ -149,7 +154,6 @@ pub fn collect_binary_info(program: &str) -> Option<BinaryInfo> {
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| program.to_string());
-    let path_str = path.display().to_string();
 
     let compile_time = modified
         .duration_since(std::time::UNIX_EPOCH)
@@ -182,7 +186,6 @@ pub fn collect_binary_info(program: &str) -> Option<BinaryInfo> {
 
     let info = BinaryInfo {
         name,
-        path: path_str,
         compile_time,
         hash,
         hash_short,
@@ -407,7 +410,6 @@ fn detect_install_method() -> &'static str {
 pub fn info_router(
     version: impl Into<String>,
     status: InfoStatus,
-    watch_paths: Vec<String>,
     proxy_endpoint: Option<String>,
     // Supervised PROGRAM paths whose identity the landing page shows.
     // Collected per render (see [`collect_binaries`]) — not a startup
@@ -467,7 +469,6 @@ pub fn info_router(
     let state = InfoState {
         version: version.into(),
         status,
-        watch_paths,
         proxy_endpoint,
         binary_programs,
         serve_backend,
@@ -492,7 +493,6 @@ pub fn info_router(
 struct InfoState {
     version: String,
     status: InfoStatus,
-    watch_paths: Vec<String>,
     proxy_endpoint: Option<String>,
     binary_programs: Vec<String>,
     serve_backend: Option<String>,
@@ -693,8 +693,17 @@ async fn build_spa_init(state: &InfoState, lang: &str, allowed: bool) -> serde_j
         // ── v1 keys (kept verbatim; the SPA reads all of them) ────────────
         "state": spa_state,
         "message": message,
+        // Binary identity only — `BinaryInfo` deliberately has no `path`
+        // field (2026-12-02 ruling, same as `watch_paths` below): the wire
+        // exposes WHAT is deployed, never WHERE it lives on the host.
         "binaries": binaries,
-        "watch_paths": state.watch_paths,
+        // 2026-12-02 ruling: the door page is a public surface, so watched
+        // filesystem paths are host topology, not service state, and never
+        // cross the page contract again (their disclosure on a public vhost
+        // seeded a 20 GiB/day Googlebot crawl). The key stays so the SPA's
+        // `?? []` contract is untouched — it is just always empty now. The
+        // watcher itself keeps its paths outside the page (bin wiring).
+        "watch_paths": [],
         "proxy_endpoint": state.proxy_endpoint,
         "version": state.version,
         "epoch": state.epoch.read().await.clone(),
@@ -1937,16 +1946,10 @@ async fn render_fallback_page(
         None => String::new(),
     };
 
-    let watch_row = if state.watch_paths.is_empty() {
-        String::new()
-    } else {
-        let label = raw("watch_label");
-        state
-            .watch_paths
-            .iter()
-            .map(|path| pair_tag(&label, &split_path(path)))
-            .collect::<String>()
-    };
+    // 2026-12-02 ruling: the door page never renders watched filesystem
+    // paths (see `build_spa_init`). The template slot stays and is filled
+    // empty so the marker contract is unchanged.
+    let watch_row = String::new();
 
     let binaries_block = if binaries.is_empty() {
         String::new()
@@ -2090,16 +2093,6 @@ fn pair_tag(label: &str, segments: &[String]) -> String {
     format!(
         r#"<span class="mk-pair"{group_label}>{label_block}<span class="mk-pair__value">{body}</span></span>"#
     )
-}
-
-/// A path → its directory prefix (kept with the trailing slash) and file name.
-fn split_path(value: &str) -> Vec<String> {
-    match value.rsplit_once('/') {
-        Some((head, tail)) if !head.is_empty() && !tail.is_empty() => {
-            vec![format!("{head}/"), tail.to_string()]
-        }
-        _ => vec![value.to_string()],
-    }
 }
 
 /// `branch:hash` → the two halves (single element when there is no separator
@@ -2648,7 +2641,6 @@ mod tests {
         let router = info_router(
             "test".to_string(),
             InfoStatus::Landing,
-            vec![],
             None,
             vec![program],
             None,
@@ -3663,7 +3655,6 @@ mod tests {
         InfoState {
             version: "test".into(),
             status: InfoStatus::Ready,
-            watch_paths: Vec::new(),
             proxy_endpoint: None,
             binary_programs: Vec::new(),
             serve_backend: Some(backend.to_string()),
@@ -4467,7 +4458,6 @@ mod tests {
         let router = info_router(
             "test".to_string(),
             InfoStatus::Landing,
-            vec![],
             None,
             vec![],
             Some(backend.url()),
@@ -4650,7 +4640,6 @@ mod tests {
             let router = info_router(
                 "test".to_string(),
                 InfoStatus::Landing,
-                vec![],
                 None,
                 vec![],
                 serve_backend,
@@ -4754,7 +4743,6 @@ mod tests {
         InfoState {
             version: "0.6.0".to_string(),
             status,
-            watch_paths: vec!["/srv/celestia/demo/chest".to_string()],
             proxy_endpoint: Some("0.0.0.0:3097 → 3009-3009".to_string()),
             binary_programs: Vec::new(),
             serve_backend: serve_backend.map(str::to_string),
@@ -4813,17 +4801,25 @@ mod tests {
             html.contains("Refresh Now"),
             "manual action stays available"
         );
-        // Watch paths render as pair tags: the directory is the muted head and
-        // the file name the accent segment, so the path is no longer one
-        // contiguous string in the markup.
-        assert!(html.contains("mk-pair__label"), "watch row is a pair tag");
+        // 2026-12-02: the door stopped rendering watched filesystem paths —
+        // the public surface must not disclose host topology (the old pair
+        // tags seeded a 20 GiB/day crawler). `InfoState` no longer even
+        // carries the paths, so nothing here CAN render them; this tripwire
+        // exists to fail red on any full revert that re-adds the field, the
+        // fixture value and the rendering together.
         assert!(
-            html.contains("<span class=\"mk-seg mk-seg--muted\">/srv/celestia/demo/</span>"),
-            "watch path directory segment"
+            !html.contains("/srv/celestia/demo/"),
+            "watched paths must never render on the door page"
         );
+        // The proxy row (still in scope) proves the pair-tag path stays
+        // alive. R4: the bare class name is a tautology here — the
+        // stylesheet block always carries `.mk-pair__label` — so the
+        // assertion must target the markup form, which only the proxy row
+        // produces (binaries identity renders `pair_tag("", …)`: empty
+        // label, no label block).
         assert!(
-            html.contains("<span class=\"mk-seg mk-seg--accent\">chest</span>"),
-            "watch path file-name segment"
+            html.contains(r#"<span class="mk-pair__label">"#),
+            "proxy row still renders as a pair tag"
         );
 
         // ready on a supervisor door: success badge, retry copy at 10s with its
@@ -5024,18 +5020,18 @@ mod tests {
         let state = fallback_state(InfoStatus::Ready, None, BackendState::Unknown);
         let mut i18n: HashMap<String, String> = get_i18n("en").clone();
         let hostile = r#"a&b<c>"d'e<script>alert(1)</script>"#;
-        // The proxy endpoint and watch path travel through the split helpers
-        // into pair_tag, i.e. down the OTHER escaping path; give them hostile
-        // input too, or a pre-escaped call site there would stay invisible.
+        // The proxy endpoint travels through the split helpers into pair_tag,
+        // i.e. down the OTHER escaping path; give it hostile input too, or a
+        // pre-escaped call site there would stay invisible. Watch paths no
+        // longer render anywhere (2026-12-02), so they have no escaping path
+        // left to exercise.
         let mut state = state;
         state.proxy_endpoint = Some(format!("{hostile}:3009 → 3000-3009"));
-        state.watch_paths = vec![format!("/srv/{hostile}/bin")];
         for key in [
             "heading",
             "tagline",
             "footer",
             "title",
-            "watch_label",
             "task",
             "task_idle",
             "binaries_title",
@@ -5147,11 +5143,6 @@ mod tests {
         );
         assert_eq!(split_last("noseparator", ':'), vec!["noseparator"]);
         assert_eq!(split_last("0.0.0.0:", ':'), vec!["0.0.0.0:"]);
-        assert_eq!(split_path("/srv/bin/"), vec!["/srv/bin/"]);
-        assert_eq!(
-            split_path("/srv/celestia/chest-demo/chest-demo"),
-            vec!["/srv/celestia/chest-demo/", "chest-demo"]
-        );
         // The proxy mapping splits at the arrow; the single-port backend
         // arrives already collapsed (`→ 3009`, never `→ 3009-3009`) and a
         // real range keeps its dash.
@@ -5204,6 +5195,53 @@ mod tests {
             serde_json::json!(true),
             "a door without a --serve backend supervises its own command"
         );
+    }
+
+    /// The SPA init payload never carries watched filesystem paths: the key
+    /// stays (v1 shape, the SPA reads it) but is always empty — 2026-12-02,
+    /// the door page is public and host topology is not service state. This
+    /// test pins the literal shape (an absent key or a populated array both
+    /// flip it red); the structural guarantee is that `InfoState` has no
+    /// `watch_paths` field at all, so a reintroduction must re-add the
+    /// plumbing before this test can even become load-bearing.
+    #[tokio::test]
+    async fn test_spa_init_never_carries_watch_paths() {
+        let door = test_state("http://127.0.0.1:1", "1");
+        let payload = build_spa_init(&door, "en", true).await;
+        assert_eq!(
+            payload["watch_paths"],
+            serde_json::json!([]),
+            "the door page contract carries no watched filesystem paths"
+        );
+    }
+
+    /// The SPA init payload's binary identities carry name / compile_time /
+    /// hash only. The supervised binary's absolute host path used to ride
+    /// the wire (`BinaryInfo.path`) on the very same public JSON — the
+    /// incident's `/usr/local/bin/hydro-erp` leak came through THIS channel,
+    /// so it is pinned at the same level as `watch_paths`: the field is
+    /// deleted from the struct, and any reintroduction fails here red.
+    #[tokio::test]
+    async fn test_spa_init_binaries_carry_no_paths() {
+        let path = temp_binary("nopath");
+        std::fs::write(&path, format!("{:<96}", "0.1.0 master:n0path1")).unwrap();
+        let mut door = test_state("http://127.0.0.1:1", "1");
+        door.binary_programs = vec![path.display().to_string()];
+        let payload = build_spa_init(&door, "en", true).await;
+        let binaries = payload["binaries"].as_array().expect("binaries array");
+        assert!(!binaries.is_empty(), "the fixture binary must resolve");
+        let displayed = path.display().to_string();
+        for b in binaries {
+            assert!(
+                b.get("path").is_none(),
+                "binary identity must not carry a path key to the wire"
+            );
+            assert!(
+                !b.to_string().contains(&displayed),
+                "no serialized binary identity may contain the host path"
+            );
+        }
+        std::fs::remove_file(&path).ok();
     }
 
     /// The fallback page renders the binary identity as the SPA's two
