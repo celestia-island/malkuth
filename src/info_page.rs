@@ -4811,8 +4811,14 @@ mod tests {
             !html.contains("/srv/celestia/demo/"),
             "watched paths must never render on the door page"
         );
+        // The proxy row (still in scope) proves the pair-tag path stays
+        // alive. R4: the bare class name is a tautology here — the
+        // stylesheet block always carries `.mk-pair__label` — so the
+        // assertion must target the markup form, which only the proxy row
+        // produces (binaries identity renders `pair_tag("", …)`: empty
+        // label, no label block).
         assert!(
-            html.contains("mk-pair__label"),
+            html.contains(r#"<span class="mk-pair__label">"#),
             "proxy row still renders as a pair tag"
         );
 
