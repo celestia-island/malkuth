@@ -5341,6 +5341,10 @@ mod tests {
         // run terminators (comment-gate-ok: same run contract as the doc
         // comment above).
         assert_eq!(scrub_host_paths("PATH=/usr/bin:/bin"), "PATH=<path>");
+        // TWO prefix occurrences inside ONE run: the EARLIEST wins and the
+        // whole run collapses — a min→max occurrence swap would leave
+        // `/usr/bin` visible. MUT:min-max-prefix-swap.
+        assert_eq!(scrub_host_paths("PATH=/usr/bin:/etc/x"), "PATH=<path>");
         assert_eq!(
             scrub_host_paths("--config=/etc/malkuth/x.toml"),
             "--config=<path>"
