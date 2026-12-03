@@ -1757,28 +1757,61 @@ fn is_path_run_end(c: char) -> bool {
     c.is_whitespace() || matches!(c, '"' | '\'' | ';' | ',' | '(' | ')')
 }
 
-/// Toolchain prefixes resolved from the environment (CARGO_HOME /
-/// RUSTUP_HOME), read once. The default prefix list already covers the
-/// common homes; this catches a relocated cargo/rustup root that sits
-/// outside the FHS list. Cached because the probe polls per client.
-fn env_path_prefixes() -> &'static Vec<String> {
-    static ENV_PREFIXES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
-    ENV_PREFIXES.get_or_init(|| {
-        let mut out = Vec::new();
-        for key in ["CARGO_HOME", "RUSTUP_HOME"] {
-            if let Ok(home) = std::env::var(key)
-                && std::path::Path::new(&home).is_absolute()
-            {
-                let mut prefix = home;
-                while prefix.ends_with('/') {
-                    prefix.pop();
-                }
-                prefix.push('/');
-                out.push(prefix);
+/// Raw toolchain homes for the prefix list: production reads the process
+/// env; the test-only override (`scrub_test_env_homes`) lets tests inject
+/// synthetic homes — mutating the process env is global state and would
+/// race the rest of the suite.
+fn env_home_values() -> [Option<String>; 2] {
+    #[cfg(test)]
+    if let Some(homes) = &*scrub_test_env_homes().lock().unwrap() {
+        return homes.clone();
+    }
+    [
+        std::env::var("CARGO_HOME").ok(),
+        std::env::var("RUSTUP_HOME").ok(),
+    ]
+}
+
+/// Prefix list built from raw CARGO_HOME / RUSTUP_HOME values: absolute
+/// homes gain a trailing `/`; relative values and absent keys are dropped.
+/// Pure — the env read lives in [`env_home_values`], so tests pin the
+/// builder and the scrub seam directly with a synthetic home map.
+fn env_prefixes_from(homes: [Option<&str>; 2]) -> Vec<String> {
+    let mut out = Vec::new();
+    for home in homes.into_iter().flatten() {
+        if std::path::Path::new(home).is_absolute() {
+            let mut prefix = home.to_string();
+            while prefix.ends_with('/') {
+                prefix.pop();
             }
+            prefix.push('/');
+            out.push(prefix);
         }
-        out
-    })
+    }
+    out
+}
+
+/// Toolchain prefixes resolved from the environment (CARGO_HOME /
+/// RUSTUP_HOME). The default prefix list already covers the common homes;
+/// this catches a relocated cargo/rustup root that sits outside the FHS
+/// list. Read per call — two `env::var` reads are noise next to the string
+/// work per line, and a cache would freeze the list (a relocated root
+/// appearing mid-process would never join, and the test seam could not
+/// re-inject).
+fn env_path_prefixes() -> Vec<String> {
+    let homes = env_home_values();
+    env_prefixes_from([homes[0].as_deref(), homes[1].as_deref()])
+}
+
+/// Test-only env seam: when `Some`, these homes replace the process env in
+/// [`env_home_values`]. Additive by contract — every scrub fixture in the
+/// suite is FHS/URL/relative, so a concurrent test seeing the override
+/// observes unchanged output.
+#[cfg(test)]
+fn scrub_test_env_homes() -> &'static std::sync::Mutex<Option<[Option<String>; 2]>> {
+    static OVERRIDE: std::sync::OnceLock<std::sync::Mutex<Option<[Option<String>; 2]>>> =
+        std::sync::OnceLock::new();
+    OVERRIDE.get_or_init(|| std::sync::Mutex::new(None))
 }
 
 /// Byte offset of the first non-URL-shielded path prefix in `segment`.
@@ -1788,13 +1821,12 @@ fn env_path_prefixes() -> &'static Vec<String> {
 /// echoes a link, and `//` after a scheme is not an FHS prefix match, so
 /// URL runs are left intact. The earliest surviving occurrence wins; later
 /// ones inside the same run are consumed by the replacement anyway.
-fn scrub_point(segment: &str) -> Option<usize> {
-    let env = env_path_prefixes();
+fn scrub_point(segment: &str, env_prefixes: &[String]) -> Option<usize> {
     let mut best: Option<usize> = None;
     for prefix in FHS_PATH_PREFIXES
         .iter()
         .copied()
-        .chain(env.iter().map(|s| s.as_str()))
+        .chain(env_prefixes.iter().map(|s| s.as_str()))
     {
         let mut from = 0;
         while let Some(rel) = segment[from..].find(prefix) {
@@ -1824,6 +1856,14 @@ fn scrub_point(segment: &str) -> Option<usize> {
 /// `log_forward` pushes raw lines), so in-memory fidelity — and those
 /// markers — stay untouched.
 pub(crate) fn scrub_host_paths(line: &str) -> String {
+    scrub_host_paths_with(line, &env_path_prefixes())
+}
+
+/// [`scrub_host_paths`] over an explicit env-prefix list — the seam the
+/// tests use to pin the env-derived toolchain coverage (including the
+/// negative control: with an EMPTY list the FHS list alone must not cover
+/// a relocated toolchain root).
+fn scrub_host_paths_with(line: &str, env_prefixes: &[String]) -> String {
     // Fast path: no slash can never start a prefix.
     if !line.contains('/') {
         return line.to_string();
@@ -1833,7 +1873,7 @@ pub(crate) fn scrub_host_paths(line: &str) -> String {
     for (i, c) in line.char_indices() {
         if is_path_run_end(c) {
             if let Some(start) = seg_start.take() {
-                push_log_segment(line, start, i, &mut out);
+                push_log_segment(line, start, i, env_prefixes, &mut out);
             }
             out.push(c); // the delimiter itself passes through verbatim
         } else if seg_start.is_none() {
@@ -1841,7 +1881,7 @@ pub(crate) fn scrub_host_paths(line: &str) -> String {
         }
     }
     if let Some(start) = seg_start {
-        push_log_segment(line, start, line.len(), &mut out);
+        push_log_segment(line, start, line.len(), env_prefixes, &mut out);
     }
     out
 }
@@ -1849,9 +1889,15 @@ pub(crate) fn scrub_host_paths(line: &str) -> String {
 /// Append one delimiter-free run of `line` to `out`, replacing the run from
 /// its first surviving prefix with `<path>` (the prefix head stays visible:
 /// `--config=/srv/x` becomes `--config=<path>`).
-fn push_log_segment(line: &str, start: usize, end: usize, out: &mut String) {
+fn push_log_segment(
+    line: &str,
+    start: usize,
+    end: usize,
+    env_prefixes: &[String],
+    out: &mut String,
+) {
     let segment = &line[start..end];
-    match scrub_point(segment) {
+    match scrub_point(segment, env_prefixes) {
         Some(at) => {
             out.push_str(&segment[..at]);
             out.push_str("<path>");
@@ -5341,6 +5387,58 @@ mod tests {
         // (comment-gate-ok: fast-path negative, no rewrite to mutate).
         assert_eq!(scrub_host_paths(""), "");
         assert_eq!(scrub_host_paths("no slashes here"), "no slashes here");
+    }
+
+    /// The env-derived toolchain chain (CARGO_HOME / RUSTUP_HOME read →
+    /// prefix builder → scrub) is pinned END-TO-END through the public
+    /// helper: a relocated toolchain root OUTSIDE the FHS list scrubs only
+    /// because the env chain contributes it — the FHS list covering
+    /// `/home/.../.cargo` is a deployment accident, not the mechanism.
+    /// MUT:env-prefix-chain-removed (deleting the chain anywhere between
+    /// the read and the wrapper) flips both /toolchains assertions red
+    /// while the FHS line stays green.
+    #[test]
+    fn test_scrub_env_chain_covers_relocated_toolchain_homes() {
+        // Builder seam, direct: absolute homes gain a trailing slash;
+        // relative values and absent keys are dropped (comment-gate-ok:
+        // pure-shape pin of the builder MUT:env-prefix-chain-removed
+        // deletes; no separate rewrite path involved).
+        assert_eq!(
+            env_prefixes_from([Some("/toolchains/cargo"), Some("/toolchains/rustup")]),
+            [
+                "/toolchains/cargo/".to_string(),
+                "/toolchains/rustup/".to_string()
+            ]
+        );
+        assert!(env_prefixes_from([Some("relative/cargo"), None]).is_empty());
+
+        // Negative control through the public helper, chain empty: the FHS
+        // list ALONE must not cover /toolchains — else this whole pin could
+        // survive the env chain being deleted.
+        *scrub_test_env_homes().lock().unwrap() = None;
+        assert_eq!(
+            scrub_host_paths("Compiling /toolchains/cargo/registry/src/x.rs v1"),
+            "Compiling /toolchains/cargo/registry/src/x.rs v1"
+        );
+
+        // End-to-end through the public helper with the chain ACTIVE (the
+        // test seam stands in for the process env; mutating the real env is
+        // global state). MUT:env-prefix-chain-removed.
+        *scrub_test_env_homes().lock().unwrap() =
+            Some([Some("/toolchains/cargo".to_string()), None]);
+        assert_eq!(
+            scrub_host_paths("Compiling /toolchains/cargo/registry/src/x.rs v1"),
+            "Compiling <path> v1"
+        );
+        // Same chain state, FHS line: the static list keeps its coverage.
+        assert_eq!(
+            scrub_host_paths("Downloaded /mnt/codespace/app v1"),
+            "Downloaded <path> v1"
+        );
+        // Reset the seam even on the green path — later assertions in
+        // OTHER tests must never inherit an injected home (comment-gate-ok:
+        // hygiene, not behavior).
+        *scrub_test_env_homes().lock().unwrap() = None;
     }
 
     /// The probe JSON is a public wire surface (the door page serves it on
