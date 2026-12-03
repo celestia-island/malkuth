@@ -1739,6 +1739,127 @@ fn probe_message(i18n: &HashMap<String, String>, probe_key: &str, message: &str)
         .map_or_else(String::new, |(_, english)| (*english).to_string())
 }
 
+/// FHS directory prefixes that mark the start of an absolute host path in a
+/// log line. The list is deliberately explicit: a generic "looks like a
+/// path" heuristic would eat URLs and relative mentions, and the probe is
+/// the public door's polling endpoint, so the rewrite must stay predictable.
+/// Anything outside these prefixes (exotic mounts, Windows-style paths) is
+/// a documented residual, not a match.
+const FHS_PATH_PREFIXES: &[&str] = &[
+    "/mnt/", "/home/", "/root/", "/opt/", "/srv/", "/usr/", "/var/", "/tmp/", "/etc/",
+];
+
+/// Characters that end a path run in a log line: whitespace plus the
+/// shell-ish delimiters. `:`, `=`, `.` and `-` are deliberately NOT
+/// terminators, so `PATH=/usr/bin:/bin` values and `--config=/srv/x` flags
+/// are covered by a single run instead of leaking the tails.
+fn is_path_run_end(c: char) -> bool {
+    c.is_whitespace() || matches!(c, '"' | '\'' | ';' | ',' | '(' | ')')
+}
+
+/// Toolchain prefixes resolved from the environment (CARGO_HOME /
+/// RUSTUP_HOME), read once. The default prefix list already covers the
+/// common homes; this catches a relocated cargo/rustup root that sits
+/// outside the FHS list. Cached because the probe polls per client.
+fn env_path_prefixes() -> &'static Vec<String> {
+    static ENV_PREFIXES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    ENV_PREFIXES.get_or_init(|| {
+        let mut out = Vec::new();
+        for key in ["CARGO_HOME", "RUSTUP_HOME"] {
+            if let Ok(home) = std::env::var(key)
+                && std::path::Path::new(&home).is_absolute()
+            {
+                let mut prefix = home;
+                while prefix.ends_with('/') {
+                    prefix.pop();
+                }
+                prefix.push('/');
+                out.push(prefix);
+            }
+        }
+        out
+    })
+}
+
+/// Byte offset of the first non-URL-shielded path prefix in `segment`.
+///
+/// A prefix occurrence preceded (within the same delimiter-free run) by a
+/// `scheme://` marker is part of a URL — `https://host/etc/x` legitimately
+/// echoes a link, and `//` after a scheme is not an FHS prefix match, so
+/// URL runs are left intact. The earliest surviving occurrence wins; later
+/// ones inside the same run are consumed by the replacement anyway.
+fn scrub_point(segment: &str) -> Option<usize> {
+    let env = env_path_prefixes();
+    let mut best: Option<usize> = None;
+    for prefix in FHS_PATH_PREFIXES
+        .iter()
+        .copied()
+        .chain(env.iter().map(|s| s.as_str()))
+    {
+        let mut from = 0;
+        while let Some(rel) = segment[from..].find(prefix) {
+            let at = from + rel;
+            if !segment[..at].contains("://") {
+                best = Some(best.map_or(at, |b: usize| b.min(at)));
+                break;
+            }
+            from = at + 1; // URL-shielded occurrence; keep scanning
+        }
+    }
+    best
+}
+
+/// Rewrite every absolute-host-path run in `line` with `<path>`.
+///
+/// A run starts where a [`FHS_PATH_PREFIXES`] entry (or a resolved
+/// CARGO_HOME/RUSTUP_HOME) matches and extends to the next run-end
+/// character ([`is_path_run_end`]). Everything without a surviving prefix —
+/// URLs, relative mentions (`Cargo.toml`, `target/release`), version
+/// numbers, epoch hashes, `SPAWNED-<pid>` markers — passes through
+/// byte-for-byte.
+///
+/// Wire-only by contract: this runs at the probe serializer, never at feed
+/// time. The pool's restart heuristic counts distinct `SPAWNED-` markers in
+/// the RAW `runtime_log` ring (`pool.rs` reads the Arc directly, and
+/// `log_forward` pushes raw lines), so in-memory fidelity — and those
+/// markers — stay untouched.
+pub(crate) fn scrub_host_paths(line: &str) -> String {
+    // Fast path: no slash can never start a prefix.
+    if !line.contains('/') {
+        return line.to_string();
+    }
+    let mut out = String::with_capacity(line.len());
+    let mut seg_start: Option<usize> = None;
+    for (i, c) in line.char_indices() {
+        if is_path_run_end(c) {
+            if let Some(start) = seg_start.take() {
+                push_log_segment(line, start, i, &mut out);
+            }
+            out.push(c); // the delimiter itself passes through verbatim
+        } else if seg_start.is_none() {
+            seg_start = Some(i);
+        }
+    }
+    if let Some(start) = seg_start {
+        push_log_segment(line, start, line.len(), &mut out);
+    }
+    out
+}
+
+/// Append one delimiter-free run of `line` to `out`, replacing the run from
+/// its first surviving prefix with `<path>` (the prefix head stays visible:
+/// `--config=/srv/x` becomes `--config=<path>`).
+fn push_log_segment(line: &str, start: usize, end: usize, out: &mut String) {
+    let segment = &line[start..end];
+    match scrub_point(segment) {
+        Some(at) => {
+            out.push_str(&segment[..at]);
+            out.push_str("<path>");
+        }
+        None => out.push_str(segment),
+    }
+}
+
 async fn serve_probe(lang: &str, state: &InfoState, allowed: bool) -> Response {
     let backend_state = *state.backend_state.read().await;
     let backend_up = state.serve_backend.is_some() && backend_state == BackendState::Up;
@@ -1765,18 +1886,28 @@ async fn serve_probe(lang: &str, state: &InfoState, allowed: bool) -> Response {
 
     let message = probe_message(get_i18n(lang), probe_key, msg);
 
-    let progress = state.build_progress.lock().ok().and_then(|g| g.clone());
+    // The wire boundary for host paths: the probe JSON is public (the door
+    // page is served on public vhosts), and log/progress lines routinely
+    // embed CARGO_HOME/toolchain paths and deploy locations. Scrub here —
+    // at serialization — never at feed time: the pool's restart heuristic
+    // counts `SPAWNED-` markers in the RAW ring (see `scrub_host_paths`).
+    let progress = state
+        .build_progress
+        .lock()
+        .ok()
+        .and_then(|g| g.clone())
+        .map(|p| scrub_host_paths(&p));
     let runtime_log: Vec<String> = state
         .runtime_log
         .lock()
         .ok()
-        .map(|g| g.clone())
+        .map(|g| g.iter().map(|l| scrub_host_paths(l)).collect())
         .unwrap_or_default();
     let build_log: Vec<String> = state
         .build_log
         .lock()
         .ok()
-        .map(|g| g.clone())
+        .map(|g| g.iter().map(|l| scrub_host_paths(l)).collect())
         .unwrap_or_default();
     let log: Vec<String> = if !runtime_log.is_empty() {
         runtime_log
@@ -5126,6 +5257,157 @@ mod tests {
         // Localized value wins when present.
         i18n.insert("status_building".to_string(), "重建中".to_string());
         assert_eq!(probe_message(&i18n, "status_building", ""), "重建中");
+    }
+
+    /// The scrub helper rewrites absolute host-path runs to `<path>` while
+    /// keeping the run head (`--config=`, `PATH=`) visible — one run per
+    /// prefix occurrence, extended to the next whitespace/quote/semicolon/
+    /// comma/paren, so multi-path lines and shell-joined values are covered
+    /// by a single pass. MUT:M2 pins the `/home/` prefix specifically;
+    /// MUT:M5 pins matching INSIDE a run (a start-of-run-only matcher would
+    /// leak the flag-style tails this test holds red).
+    #[test]
+    fn test_scrub_host_paths_rewrites_absolute_runs() {
+        // Plain absolute paths lose everything after the prefix head (the
+        // wire-level twin of this fixture is MUT:M1's red probe JSON).
+        assert_eq!(
+            scrub_host_paths("Compiling /mnt/codespace/app v0.6.0"),
+            "Compiling <path> v0.6.0"
+        );
+        assert_eq!(
+            scrub_host_paths("Downloaded /home/lab/.cargo/registry/src/index.example/pkg"),
+            "Downloaded <path>"
+        );
+        // Two paths on one line: both rewritten (comment-gate-ok: input
+        // shape of the same occurrence scan MUT:M5 pins; no own mutation).
+        assert_eq!(
+            scrub_host_paths("copy /srv/celestia/x to /opt/app/bin/svc; restart"),
+            "copy <path> to <path>; restart"
+        );
+        // Quoted path: the quotes are run terminators and survive
+        // (comment-gate-ok: terminator set is what the MUT:M5 matcher
+        // implements; the assert below is its own pin).
+        assert_eq!(
+            scrub_host_paths("wrote \"/srv/celestia/x\" ok"),
+            "wrote \"<path>\" ok"
+        );
+        // Shell-joined values stay covered by ONE run: `=` and `:` are not
+        // run terminators (comment-gate-ok: same run contract as the doc
+        // comment above).
+        assert_eq!(scrub_host_paths("PATH=/usr/bin:/bin"), "PATH=<path>");
+        assert_eq!(
+            scrub_host_paths("--config=/etc/malkuth/x.toml"),
+            "--config=<path>"
+        );
+    }
+
+    /// The scrub helper must NOT rewrite anything that is not an absolute
+    /// host path: URLs keep their scheme and tail (the `//` after a scheme
+    /// is not an FHS prefix match), relative mentions, version numbers,
+    /// epoch hashes and the pool's `SPAWNED-<pid>` markers all pass through
+    /// byte-for-byte. MUT:M3 inverts the URL shield — only a test holding a
+    /// prefix-bearing URL red catches that inversion.
+    #[test]
+    fn test_scrub_host_paths_leaves_urls_relative_and_markers_alone() {
+        assert_eq!(
+            scrub_host_paths("see https://example.com/a/b for docs"),
+            "see https://example.com/a/b for docs"
+        );
+        // A URL whose tail LOOKS like an FHS path stays a URL (MUT:M3 —
+        // the inverted shield mangles exactly this fixture).
+        assert_eq!(
+            scrub_host_paths("GET https://example.com/etc/malkuth"),
+            "GET https://example.com/etc/malkuth"
+        );
+        // Relative mentions and pure identifiers (comment-gate-ok:
+        // negative fixture — no surviving prefix, no rewrite path exists
+        // for a mutation to bite).
+        assert_eq!(
+            scrub_host_paths("error: Cargo.toml missing; target/release stale"),
+            "error: Cargo.toml missing; target/release stale"
+        );
+        assert_eq!(
+            scrub_host_paths("SPAWNED-4242"),
+            "SPAWNED-4242",
+            "pool restart heuristic counts SPAWNED markers in the raw ring"
+        );
+        // Version numbers and epoch hashes carry no FHS prefix
+        // (comment-gate-ok: same negative shape as the group above).
+        assert_eq!(
+            scrub_host_paths("0.6.0 master:97b1ab7 ready"),
+            "0.6.0 master:97b1ab7 ready"
+        );
+        // Empty and slash-free input round-trip untouched
+        // (comment-gate-ok: fast-path negative, no rewrite to mutate).
+        assert_eq!(scrub_host_paths(""), "");
+        assert_eq!(scrub_host_paths("no slashes here"), "no slashes here");
+    }
+
+    /// The probe JSON is a public wire surface (the door page serves it on
+    /// public vhosts): `progress`, `vttys[].log` (runtime ring AND the
+    /// build-log fallback) must leave with host paths scrubbed, while a
+    /// `SPAWNED-` marker and a URL survive verbatim. MUT:M1 removes the
+    /// scrub calls from the serializer; MUT:M4 drops the `progress` one.
+    #[tokio::test]
+    async fn test_probe_json_scrubs_host_paths() {
+        let probe = |state: InfoState| async move {
+            let response = serve_probe("en", &state, false).await;
+            let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .expect("probe body");
+            String::from_utf8(bytes.to_vec()).expect("utf-8")
+        };
+        let prefixes = [
+            "mnt/", "home/", "root/", "opt/", "srv/", "usr/", "var/", "tmp/", "etc/",
+        ];
+        let assert_no_fhs = |json: &str| {
+            for p in prefixes {
+                assert!(
+                    !json.contains(p),
+                    "FHS prefix {p} must not survive the wire: {json}"
+                );
+            }
+        };
+
+        // Runtime ring: path-bearing line + a marker + a URL on the same
+        // wire. The marker must SURVIVE (pool-style markers are safe), the
+        // path must not (MUT:M1 removes exactly this rewrite).
+        let state = fallback_state(InfoStatus::Working, None, BackendState::Unknown);
+        state.runtime_log.lock().unwrap().push(
+            "SPAWNED-4242 built /mnt/codespace/app; docs at https://example.com/guide".to_string(),
+        );
+        let json = probe(state).await;
+        assert!(json.contains("SPAWNED-4242"), "marker survives: {json}");
+        assert!(
+            json.contains("https:\\/\\/example.com\\/guide")
+                || json.contains("https://example.com/guide"),
+            "URL survives the scrub: {json}"
+        );
+        assert!(json.contains("<path>"), "scrub marker present: {json}");
+        assert_no_fhs(&json);
+
+        // Build-log fallback: with an empty runtime ring the probe serves
+        // the build log — its CARGO_HOME-style line must scrub too (MUT:M1).
+        let state = fallback_state(InfoStatus::Working, None, BackendState::Unknown);
+        state
+            .build_log
+            .lock()
+            .unwrap()
+            .push("Compiling /home/lab/.cargo/registry/src/pkg v1".to_string());
+        let json = probe(state).await;
+        assert!(json.contains("<path>"), "build log scrubbed: {json}");
+        assert_no_fhs(&json);
+
+        // `progress` rides the same JSON and scrubs the same way (MUT:M4
+        // drops exactly this mapping).
+        let state = fallback_state(InfoStatus::Working, None, BackendState::Unknown);
+        *state.build_progress.lock().unwrap() = Some("Installing to /opt/app/bin/svc".to_string());
+        let json = probe(state).await;
+        assert!(
+            json.contains("\"progress\":\"Installing to <path>\""),
+            "progress scrubbed on the wire: {json}"
+        );
+        assert_no_fhs(&json);
     }
 
     /// Pair tags: one body, two blocks. The path split keeps the head/tail
