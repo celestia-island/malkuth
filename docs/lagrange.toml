@@ -1,5 +1,6 @@
 [site]
 title = "Malkuth"
+logo = "https://celestia.world/logos/malkuth.webp"
 description = "Service-supervision toolkit: JSON-RPC over pluggable transports, supervised workers, split health probes, coordination locks and lease-based leader election. Tokio-based."
 
 cname = "malkuth.docs.celestia.world"
