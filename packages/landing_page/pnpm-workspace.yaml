@@ -3,6 +3,11 @@ allowBuilds:
   esbuild: false
 minimumReleaseAge: 1440
 minimumReleaseAgeExclude:
+  # Same-day pickup (2026-12-06): @celestia-island/kirino (workspace-wide pnpm 12 lockfile refresh).
+  - "@celestia-island/kirino@0.13.0"
+  # Bare name for resolution: first-party family packages republish frequently
+  # and the release-age gate would otherwise keep consumers on stale versions.
+  - '@celestia-island/kirino'
   # Bare family name: the ledgers' release-age rule (toolchain-pnpm) — a naked
   # entry is the form that works at resolution time, the exact pin below is
   # the same-day double lock and expires with the version.
