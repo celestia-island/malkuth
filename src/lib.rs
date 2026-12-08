@@ -104,6 +104,7 @@ pub fn install_crypto_provider() {
     use std::sync::Once;
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
+        #[allow(deprecated)] // rustls 0.23.48: ring is the shared provider by design here
         let _ = rustls::crypto::ring::default_provider().install_default();
     });
 }
