@@ -251,6 +251,9 @@ pub(crate) mod tests {
     /// Sign `message` with the test key — the runtime twin of the frozen
     /// golden vector, for snapshots a fixed constant can never cover (a live
     /// worker's `/proc` starttime).
+    // Only the mcp-boundary tests consume this; a cli-only test build
+    // (no `mcp` feature) would otherwise warn it dead under -D warnings.
+    #[cfg_attr(not(feature = "mcp"), allow(dead_code))]
     pub(crate) fn sign_test_message(message: &str) -> String {
         let signing = ed25519_dalek::SigningKey::from_bytes(&TEST_SEED);
         encode_hex(&signing.sign(message.as_bytes()).to_bytes())
