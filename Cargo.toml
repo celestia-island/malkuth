@@ -68,7 +68,7 @@ tokio = { version = "^1", features = ["rt", "rt-multi-thread", "macros", "net", 
 
 tokio-tungstenite = { version = "^0.29", optional = true }
 interprocess = { version = "^2", optional = true, features = ["tokio"] }
-axum = { version = "0.8", optional = true }
+axum = { version = "^0.8", optional = true }
 # The info door's error landing: a failed browser navigation to one of
 # malkuth's OWN errors (the /api/* gateway 502, a refused upgrade) is answered
 # with the landing document in which hikari's `createErrorReporting` reads the
