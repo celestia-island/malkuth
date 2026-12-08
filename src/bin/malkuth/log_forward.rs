@@ -26,7 +26,19 @@ use tracing::{info, warn};
 const MAX_LINE_BYTES: usize = 8 * 1024;
 
 /// Per pod-stream emission budget: lines/sec before dropping begins.
-const RATE_LIMIT_PER_SEC: u32 = 200;
+///
+/// Configurable via `MALKUTH_LOG_RATE_LIMIT_PER_SEC` (vecfix-⑧: a
+/// tracing-heavy child — e.g. scepter's per-request INFO lines under a
+/// panel poll — sheds at the 200/sec default, and operators reading
+/// journald lose events with no local evidence; the ring keeps the
+/// full tail, but journald is what everyone greps). Must be ≥ 1; a
+/// non-numeric or zero value keeps the default.
+fn rate_limit_per_sec() -> u32 {
+    match std::env::var("MALKUTH_LOG_RATE_LIMIT_PER_SEC") {
+        Ok(v) => v.trim().parse::<u32>().unwrap_or(0).max(1),
+        Err(_) => 200,
+    }
+}
 
 /// How often a drop summary is emitted while the limit is tripped.
 const SUMMARY_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
@@ -95,7 +107,7 @@ pub(crate) fn forward(
                 window_start = now;
                 window_count = 0;
             }
-            if window_count >= RATE_LIMIT_PER_SEC {
+            if window_count >= rate_limit_per_sec() {
                 dropped_since_summary += 1;
                 if now.duration_since(last_summary) >= SUMMARY_EVERY {
                     warn!(
