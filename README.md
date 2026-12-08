@@ -92,6 +92,14 @@ malkuth --watch /usr/local/bin/my-svc \
   when the upstream SHA moves (local checkout paths work too; the first poll
   only primes the baseline). Stages and the install hook receive
   `MALKUTH_TRIGGER=files|remote` and, on remote triggers, `MALKUTH_REMOTE_SHA`.
+- `MALKUTH_LOG_RATE_LIMIT_PER_SEC`: per pod-stream budget for forwarding
+  child output to journald (default 200 lines/sec; clamped to ≥ 1 when set
+  explicitly; any non-numeric value keeps the default). Raise it for
+  tracing-heavy children (e.g. scepter panels) whose journald events would
+  otherwise shed with no local evidence — note the budget is PER STREAM
+  (each pod's stdout and stderr each get their own window, so N children
+  can forward up to N × budget lines/sec in total). The unconditional ring
+  capture (the `logs` view, the last 500 lines) is unaffected by this limit.
 - `--pause-file PATH`: while the file exists, triggers are skipped — the
   manual-deploy handshake.
 - `--build-lock PATH`: an exclusive flock held for the pipeline's duration so
