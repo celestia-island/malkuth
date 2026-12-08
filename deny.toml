@@ -6,3 +6,9 @@
 # family removed by pinning every TLS path to ring. Keep it out permanently.
 [[bans.deny]]
 name = "aws-lc-sys"
+
+[sources]
+# plana ships from git (branch = "master"), not crates.io — the source
+# allowlist must name it (the sibling repos already do).
+allow-git = ["https://github.com/celestia-island/plana"]
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
