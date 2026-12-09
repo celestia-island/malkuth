@@ -435,25 +435,34 @@ fn assert_card_slice_shape(card_css: &str, source: &Path) {
         );
     }
     // An anchor must carry a real declaration: `selector{}` bodies are what a
-    // thinned slice looks like. Count rule bodies with content — the page must
-    // ship the door's actual rules, not their names.
-    let mut rules_with_body = 0;
+    // thinned slice looks like. Count LEAF rules (a rule body that contains no
+    // further block) with content — nesting-aware, so `@media{ rule{…} }`
+    // counts its inner rules and an emptied slice counts nothing. The real
+    // regenerated slice carries 46; the floor sits well under it but far above
+    // what anchors-plus-empty-bodies (1) or a thinned family (≤ 20) reaches.
+    let mut leaf_rules = 0;
     let mut cursor = 0;
     while let Some(offset) = card_css[cursor..].find('{') {
         let open = cursor + offset;
         cursor = open + 1;
-        if let Some(close) = card_css[open + 1..].find('}')
-            && close > 0
-        {
-            rules_with_body += 1;
+        let Some(close) = card_css[open + 1..].find('}') else {
+            break;
+        };
+        let body = &card_css[open + 1..open + 1 + close];
+        if body.contains('{') {
+            // A grouping block: rewind so its inner rules are counted too.
+            cursor = open + 1;
+            continue;
+        }
+        if !body.trim().is_empty() {
+            leaf_rules += 1;
         }
     }
     assert!(
-        rules_with_body >= 40,
-        "{}: the restart-page card slice carries only {} non-empty rule bodies — \
-         a real slice has the door's rules (regenerate with `just gen-pages`)",
+        leaf_rules >= 40,
+        "{}: the restart-page card slice carries only {leaf_rules} leaf rules — \
+         a real slice has the door's 46 (regenerate with `just gen-pages`)",
         source.display(),
-        rules_with_body
     );
     let bytes = card_css.as_bytes();
     let mut at = 0;
