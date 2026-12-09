@@ -353,11 +353,22 @@ async fn read_http_head(client: &TcpStream) -> Option<(String, bool)> {
 /// `Accept-Language` out of a raw request head. Header names are
 /// case-insensitive; the request line itself is skipped (it has no colon).
 fn accept_language(head: &str) -> Option<&str> {
-    head.lines().skip(1).find_map(|line| {
-        let (name, value) = line.split_once(':')?;
-        name.trim()
-            .eq_ignore_ascii_case("accept-language")
-            .then(|| value.trim())
+    // The LAST `Accept-Language` wins: a fronting proxy appends its own header
+    // after the client's (nginx's `proxy_set_header` semantics), so the value
+    // closest to the browser is the one that reflects what the user actually
+    // configured. Picking the first would read the proxy's rewritten value and
+    // render a language the browser never asked for.
+    head.lines().skip(1).fold(None, |acc: Option<&str>, line| {
+        let Some((name, value)) = line.split_once(':') else {
+            // A line without a colon (a malformed header, an empty tail) says
+            // nothing about `Accept-Language` — carry the running value.
+            return acc;
+        };
+        if name.trim().eq_ignore_ascii_case("accept-language") {
+            Some(value.trim())
+        } else {
+            acc
+        }
     })
 }
 
@@ -392,9 +403,11 @@ fn maintenance_body(lang: &'static str) -> &'static str {
         .find(|(name, _)| *name == lang)
         .or_else(|| MAINTENANCE_BODIES.first())
         // `SUPPORTED_LANGUAGES` is the catalogue's language list — never empty.
-        // `first()` rather than `[0]` keeps the no-backend path panic-free even
-        // if that invariant ever breaks: an empty table would answer English
-        // with an empty body instead of aborting the connection mid-reply.
+        // `.expect` (not indexing) keeps that invariant visible at the use
+        // site; if it ever DID break, the panic fires once when the first
+        // no-backend connection renders the page, and every reply after it
+        // fails the same way — loud, which is the right shape for a broken
+        // build-time invariant.
         .expect("SUPPORTED_LANGUAGES must list at least one language");
     slot.1
         .get_or_init(|| render_maintenance_body(slot.0))
@@ -896,6 +909,10 @@ mod tests {
         assert_eq!(accept_language(head), Some("zh-TW"));
         assert_eq!(accept_language("GET / HTTP/1.1\r\n\r\n"), None);
         assert_eq!(accept_language("ping\r\n"), None);
+        // A fronting proxy appends its own header after the client's: the LAST
+        // occurrence is the one closest to the browser.
+        let proxied = "GET / HTTP/1.1\r\nAccept-Language: ja\r\nAccept-Language: ko\r\n\r\n";
+        assert_eq!(accept_language(proxied), Some("ko"), "last header wins");
     }
 
     #[tokio::test]

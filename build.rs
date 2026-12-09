@@ -388,19 +388,42 @@ fn write_tokens(path: &Path, tokens: &serde_json::Value, source: &Path, dist_tru
 
 /// The card slice must carry the page's anchors: the door's shell classes,
 /// the motion keyframes, the design scale — and no colour declaration of its
-/// own. A slice that fails any of these is not a truncated optimization, it is
-/// a different (or missing) page.
+/// own.
+///
+/// Anchors are `selector{` PAIRS: the closing brace is part of the needle, so
+/// a thinned slice cannot satisfy a rule by leaving its name as a bare
+/// substring. The list is the template's own class inventory (every class the
+/// restart markup places, minus what the spinner blob supplies), so a template
+/// edit and this list fail together instead of silently apart.
 fn assert_card_slice_shape(card_css: &str, source: &Path) {
     for required in [
+        // Page shell (template: <main class="mk-page"> …).
         ".mk-page{",
         ".mk-card{",
         ".mk-head{",
+        ".mk-logo{",
+        ".mk-title{",
+        ".mk-tagline{",
         ".mk-status{",
+        ".mk-retry{",
+        ".mk-countdown{",
+        ".mk-actions{",
         ".mk-footer{",
+        ".mk-version{",
+        // Components the template places.
         ".hk-card{",
+        ".hk-card-body{",
+        ".hk-logo{",
+        ".hk-logo-img{",
         ".hk-badge{",
+        ".hk-badge-warning{",
         ".hk-btn{",
-        "@keyframes mk-window-in",
+        ".hk-btn-sm{",
+        ".hk-btn-primary{",
+        ".hk-btn-label{",
+        // Motion + the design scale the rules read.
+        "@keyframes mk-window-in{",
+        "@keyframes hk-badge-dot-pulse{",
         "--space-16:1rem",
         "--text-2xl:1.5rem",
     ] {
@@ -411,6 +434,27 @@ fn assert_card_slice_shape(card_css: &str, source: &Path) {
             source.display()
         );
     }
+    // An anchor must carry a real declaration: `selector{}` bodies are what a
+    // thinned slice looks like. Count rule bodies with content — the page must
+    // ship the door's actual rules, not their names.
+    let mut rules_with_body = 0;
+    let mut cursor = 0;
+    while let Some(offset) = card_css[cursor..].find('{') {
+        let open = cursor + offset;
+        cursor = open + 1;
+        if let Some(close) = card_css[open + 1..].find('}')
+            && close > 0
+        {
+            rules_with_body += 1;
+        }
+    }
+    assert!(
+        rules_with_body >= 40,
+        "{}: the restart-page card slice carries only {} non-empty rule bodies — \
+         a real slice has the door's rules (regenerate with `just gen-pages`)",
+        source.display(),
+        rules_with_body
+    );
     let bytes = card_css.as_bytes();
     let mut at = 0;
     let mut declarations = 0;
@@ -433,11 +477,12 @@ fn assert_card_slice_shape(card_css: &str, source: &Path) {
 /// Every required (`var(--x)` — no inline fallback) custom property the card
 /// slice reads must be supplied where the page expects it to come from:
 ///
-/// * a **colour** token may only be painted by the theme snapshot — the same
-///   rule `scripts/css-rules.mjs` enforces by leaving colour declarations out
-///   of the slice. It is required in *both* schemes: a key present in only one
-///   map would silently leave that scheme unpainted (and `tokens_css` does not
-///   warn — it just emits what the map has).
+/// * a **colour** token (`--color-*` or the snapshot's `--hi-color-*` alias
+///   family) may only be painted by the theme snapshot — the same rule
+///   `scripts/css-rules.mjs` enforces by leaving colour declarations out of
+///   the slice. A bare lookup naming one must be painted in BOTH schemes: a
+///   key present in only one map would silently leave that scheme unpainted
+///   (and `tokens_css` does not warn — it just emits what the map has).
 /// * anything else must be declared by the slice itself (its `:root` scale or
 ///   a component-local hook such as `--hk-badge-text`).
 ///
@@ -496,7 +541,7 @@ fn assert_custom_properties_resolve(css: &str, tokens: &serde_json::Value, sourc
         if missing.contains(&name) || unpaired.contains(&name) {
             continue;
         }
-        if name.starts_with("--color-") {
+        if name.starts_with("--color-") || name.starts_with("--hi-color-") {
             let painted: Vec<&str> = snapshot
                 .iter()
                 .filter(|(token, _)| *token == name)
