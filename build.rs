@@ -435,33 +435,44 @@ fn assert_card_slice_shape(card_css: &str, source: &Path) {
         );
     }
     // An anchor must carry a real declaration: `selector{}` bodies are what a
-    // thinned slice looks like. Count LEAF rules (a rule body that contains no
-    // further block) with content — nesting-aware, so `@media{ rule{…} }`
-    // counts its inner rules and an emptied slice counts nothing. The real
-    // regenerated slice carries 46; the floor sits well under it but far above
-    // what anchors-plus-empty-bodies (1) or a thinned family (≤ 20) reaches.
-    let mut leaf_rules = 0;
+    // thinned slice looks like. The floor is on **page-class leaf rules**: a
+    // rule whose body has no nested block, whose selector names a `mk-`/`hk-`
+    // class, and whose body is non-empty (grouping blocks are stepped into so
+    // their inner rules count). The real regenerated slice carries 38.
+    let mut page_rules = 0;
     let mut cursor = 0;
     while let Some(offset) = card_css[cursor..].find('{') {
         let open = cursor + offset;
-        cursor = open + 1;
         let Some(close) = card_css[open + 1..].find('}') else {
             break;
         };
         let body = &card_css[open + 1..open + 1 + close];
         if body.contains('{') {
-            // A grouping block: rewind so its inner rules are counted too.
+            // A grouping block (`@media`, `@keyframes`): step into it so its
+            // inner rules are counted in their own right.
             cursor = open + 1;
             continue;
         }
-        if !body.trim().is_empty() {
-            leaf_rules += 1;
+        // Selector text since the previous rule's closing brace.
+        let sel_start = card_css[..open].rfind('}').map_or(0, |i| i + 1);
+        let selector = card_css[sel_start..open].trim();
+        if selector
+            .split(',')
+            .any(|one| one.trim().starts_with(".mk-") || one.trim().starts_with(".hk-"))
+            && !body.trim().is_empty()
+        {
+            page_rules += 1;
         }
+        cursor = open + 1 + close + 1;
     }
+    // Floor 30 against a real count of 38 page-class leaf rules; identity is
+    // the anchor list above (padding cannot fabricate `.mk-page{` etc. without
+    // shipping the door's actual rules).
     assert!(
-        leaf_rules >= 40,
-        "{}: the restart-page card slice carries only {leaf_rules} leaf rules — \
-         a real slice has the door's 46 (regenerate with `just gen-pages`)",
+        page_rules >= 30,
+        "{}: the restart-page card slice carries only {page_rules} rules for the \
+         page's own classes — a real slice has the door's 38 (regenerate with \
+         `just gen-pages`)",
         source.display(),
     );
     let bytes = card_css.as_bytes();
