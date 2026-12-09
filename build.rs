@@ -9,9 +9,10 @@
 //    the fallback served when the SPA was never built, replacing the former
 //    hand-written Tera template.
 // 3. `hikari-tokens.json` carries the exact CSS custom-property maps the SPA
-//    applies at runtime plus the compiled spinner rules; it becomes the Rust
-//    constants the 503 restart page renders with, so that page cannot drift
-//    from the hikari theme the app uses.
+//    applies at runtime plus the compiled component rules (spinner, and the
+//    page-card slice the restart page lays out its card with); these become
+//    the Rust constants the 503 restart page renders with, so that page cannot
+//    drift from the hikari theme or the door's own card.
 //
 // Failure policy (deliberately explicit — the old shape had three silent
 // failure modes):
@@ -299,6 +300,21 @@ fn write_tokens(path: &Path, tokens: &serde_json::Value, source: &Path, dist_tru
         .get("spinner_css")
         .and_then(|v| v.as_str())
         .unwrap_or_else(|| panic!("{} lacks `spinner_css`", source.display()));
+    let card_css = tokens
+        .get("card_css")
+        .and_then(|v| v.as_str())
+        .unwrap_or_else(|| {
+            panic!(
+                "{} lacks `card_css` — regenerate the landing-page artifacts \
+                 (`just gen-pages`) so the restart page keeps the door's card",
+                source.display()
+            )
+        });
+    // The page inlines no base stylesheet, so every custom property the card
+    // slice reads without an inline fallback has to be supplied by the slice
+    // itself or by the scheme snapshot. Failing the build beats shipping a
+    // card whose spacing/colours silently fall out.
+    assert_custom_properties_resolve(card_css, tokens, source);
 
     // The snapshot doubles as the contract the tests pin; only the two CSS
     // blobs are referenced from the proxy's hot path, so silence dead_code
@@ -356,7 +372,76 @@ fn write_tokens(path: &Path, tokens: &serde_json::Value, source: &Path, dist_tru
          pub const MAINTENANCE_SPINNER_CSS: &str = \"{}\";\n",
         rust_literal(spinner_css)
     ));
+    out.push_str(&format!(
+        "/// The door card's compiled rules plus the design scale they read.\n\
+         pub const MAINTENANCE_CARD_CSS: &str = \"{}\";\n",
+        rust_literal(card_css)
+    ));
     std::fs::write(path, out).unwrap_or_else(|e| panic!("cannot write {}: {e}", path.display()));
+}
+
+/// Every required (`var(--x)` — no inline fallback) custom property in `css`
+/// must be declared by `css` itself or painted by the theme snapshot.
+///
+/// Mirrors the closure `scripts/css-rules.mjs` performs at extraction time:
+/// that one runs against the compiled stylesheet, this one against whatever
+/// snapshot the build actually embeds (including the committed copy a
+/// node-less build reads), so a hand-edited artifact cannot slip through.
+fn assert_custom_properties_resolve(css: &str, tokens: &serde_json::Value, source: &Path) {
+    let mut declared: Vec<String> = Vec::new();
+    for scheme in ["dark", "light"] {
+        let map = tokens
+            .get(scheme)
+            .and_then(|v| v.as_object())
+            .unwrap_or_else(|| panic!("{} lacks `{}` token map", source.display(), scheme));
+        declared.extend(map.keys().cloned());
+    }
+
+    let is_name_byte = |b: u8| b.is_ascii_alphanumeric() || b == b'-' || b == b'_';
+    let bytes = css.as_bytes();
+
+    // Declaration sites, `:root{--x:…}` and component-local `--x:…` alike: a
+    // custom property name immediately followed by a colon.
+    let mut declared_at = 0;
+    while let Some(offset) = css[declared_at..].find("--") {
+        let start = declared_at + offset;
+        let mut end = start + 2;
+        while end < bytes.len() && is_name_byte(bytes[end]) {
+            end += 1;
+        }
+        if end > start + 2 && css[end..].starts_with(':') {
+            declared.push(css[start..end].to_string());
+        }
+        declared_at = end.max(start + 2);
+    }
+
+    // Required lookups, `var(--x)` with no comma before the closing paren.
+    let mut missing: Vec<String> = Vec::new();
+    let mut cursor = 0;
+    while let Some(offset) = css[cursor..].find("var(") {
+        let after_open = cursor + offset + 4;
+        cursor = after_open;
+        let rest = css[after_open..].trim_start();
+        let Some(rest) = rest.strip_prefix("--") else {
+            continue;
+        };
+        let end = rest
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+            .unwrap_or(rest.len());
+        if rest[end..].trim_start().starts_with(')') {
+            let name = format!("--{}", &rest[..end]);
+            if !declared.contains(&name) && !missing.contains(&name) {
+                missing.push(name);
+            }
+        }
+    }
+    if !missing.is_empty() {
+        panic!(
+            "{}: the restart-page card reads custom properties nothing supplies: {}",
+            source.display(),
+            missing.join(", ")
+        );
+    }
 }
 
 /// Escape a string into a Rust string literal body.

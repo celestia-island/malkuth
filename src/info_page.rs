@@ -36,7 +36,9 @@ fn spa_available_for(html: &str) -> bool {
     !html.starts_with(SPA_SENTINEL)
 }
 
-fn base64_encode(bytes: &[u8]) -> String {
+/// Standard (padded) base64. Public so the proxy binary can inline the logo
+/// into the restart page without a second encoder beside the door's.
+pub fn base64_encode(bytes: &[u8]) -> String {
     const CHARS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
@@ -683,7 +685,7 @@ fn read_http_status_code(stream: &mut std::net::TcpStream, budget: Duration) -> 
 }
 
 async fn build_spa_init(state: &InfoState, lang: &str, allowed: bool) -> serde_json::Value {
-    let i18n = get_i18n(lang);
+    let i18n = i18n_for(lang);
     let binaries = collect_binaries(&state.binary_programs).await;
     let backend = *state.backend_state.read().await;
     let (spa_state, status_key) = page_state(state, backend);
@@ -1930,7 +1932,7 @@ async fn serve_probe(lang: &str, state: &InfoState, allowed: bool) -> Response {
         (state_name, "", key)
     };
 
-    let message = probe_message(get_i18n(lang), probe_key, msg);
+    let message = probe_message(i18n_for(lang), probe_key, msg);
 
     // The wire boundary for host paths: the probe JSON is public (the door
     // page is served on public vhosts), and log/progress lines routinely
@@ -2051,7 +2053,7 @@ fn state_wants_refresh(page_state: &str) -> bool {
 /// values — every substitution is escaped for the context it lands in — and
 /// drops the optional blocks.
 async fn serve_fallback(lang: &str, state: &InfoState, serve_allowed: bool) -> Response {
-    Html(render_fallback_page(get_i18n(lang), lang, state, serve_allowed).await).into_response()
+    Html(render_fallback_page(i18n_for(lang), lang, state, serve_allowed).await).into_response()
 }
 
 /// Core of the fallback renderer, with the catalogue injected so tests can
@@ -2061,6 +2063,27 @@ async fn serve_fallback(lang: &str, state: &InfoState, serve_allowed: bool) -> R
 /// `html_escape()` exactly once; the only raw slots are the structural blocks
 /// the renderer builds itself (badge/rows/retry/action/meta) and the
 /// whitelisted `lang`/`dir` values.
+/// The countdown sentence split around its `{n}` slot, as `(before, after)`.
+///
+/// Landing states say "Redirecting in 3 seconds", waiting states say the page
+/// refreshes itself; several locales end `retry` at `{n}`, so the unit key is
+/// spliced in when the sentence has no tail of its own. Shared by the door's
+/// fallback renderer and the proxy's restart page — one wording, one place.
+pub fn countdown_wording(i18n: &HashMap<String, String>, redirecting: bool) -> (String, String) {
+    let word = |key: &str| i18n.get(key).cloned().unwrap_or_default();
+    if redirecting {
+        return (word("redirect_before"), word("redirect_after"));
+    }
+    let retry = word("retry");
+    match retry.split_once("{n}") {
+        Some((before, after)) if after.trim().is_empty() => {
+            (before.to_string(), format!(" {}", word("retry_unit")))
+        }
+        Some((before, after)) => (before.to_string(), after.to_string()),
+        None => (retry, String::new()),
+    }
+}
+
 async fn render_fallback_page(
     i18n: &HashMap<String, String>,
     lang: &str,
@@ -2158,21 +2181,10 @@ async fn render_fallback_page(
     let retry_block = if auto_refresh {
         // Redirecting states keep the landing copy ("Redirecting in 3
         // seconds"); waiting out a rebuild uses the retry copy ("Page will
-        // refresh automatically in 10 seconds"). `{n}` is the number slot.
-        let (before, after) = if redirecting {
-            (text("redirect_before"), text("redirect_after"))
-        } else {
-            // `retry` ends at `{n}` in several locales; the unit lives in its
-            // own key, so splice it when the sentence has no tail of its own.
-            let retry = text("retry");
-            match retry.split_once("{n}") {
-                Some((before, after)) if after.trim().is_empty() => {
-                    (before.to_string(), format!(" {}", text("retry_unit")))
-                }
-                Some((before, after)) => (before.to_string(), after.to_string()),
-                None => (retry.clone(), String::new()),
-            }
-        };
+        // refresh automatically in 10 seconds"). The wording is shared with
+        // the proxy's restart page so the two cannot disagree.
+        let (before, after) = countdown_wording(i18n, redirecting);
+        let (before, after) = (html_escape(&before), html_escape(&after));
         format!(
             r#"<p class="mk-retry"><span>{}</span><strong class="mk-countdown">{refresh_secs}</strong><span>{}</span></p>"#,
             before, after
@@ -2336,7 +2348,10 @@ fn fill(template: &str, slots: &[(&str, &str)]) -> String {
 }
 
 /// HTML text/attribute escaping (`& < > " '`).
-fn html_escape(value: &str) -> String {
+/// Escape text for interpolation into an HTML document (text and attribute
+/// positions). Public so the proxy's restart page escapes with the door's
+/// rules rather than a second, drifting copy.
+pub fn html_escape(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for ch in value.chars() {
         match ch {
@@ -2490,7 +2505,9 @@ async fn serve_document(lang: &str, state: &InfoState, allowed: bool) -> Respons
     }
 }
 
-const SUPPORTED: &[&str] = &[
+/// Every language `i18n/all.json` carries — the door's list, and the set the
+/// proxy's restart page can render a body for.
+pub const SUPPORTED_LANGUAGES: &[&str] = &[
     "en", "zh-Hans", "zh-Hant", "ja", "ko", "fr", "de", "es", "pt", "ru", "ar",
 ];
 
@@ -2499,9 +2516,18 @@ fn detect_language(headers: &header::HeaderMap) -> String {
         .get(header::ACCEPT_LANGUAGE)
         .and_then(|v| v.to_str().ok())
         .unwrap_or("en");
+    negotiate_language(raw).to_string()
+}
 
+/// Pick the catalogue language for an `Accept-Language` value.
+///
+/// Public and string-taking (not header-taking) so the proxy's restart page —
+/// which sees a raw request head, not a [`header::HeaderMap`] — negotiates
+/// with the same rules the door uses. Unknown tags fall back to English, and
+/// the returned value is always one of [`SUPPORTED_LANGUAGES`].
+pub fn negotiate_language(raw: &str) -> &'static str {
     let mut best_quality = 0.0f32;
-    let mut best_lang = "en".to_string();
+    let mut best_lang = "en";
 
     for part in raw.split(',') {
         let part = part.trim();
@@ -2519,35 +2545,36 @@ fn detect_language(headers: &header::HeaderMap) -> String {
             continue;
         }
 
-        let lang = tag.trim();
-        let matched = match_language(lang);
         best_quality = quality;
-        best_lang = matched;
+        best_lang = match_language(tag.trim());
     }
 
     best_lang
 }
 
-fn match_language(tag: &str) -> String {
+fn match_language(tag: &str) -> &'static str {
     let tag_lower = tag.to_lowercase();
-    if SUPPORTED.contains(&tag_lower.as_str()) {
-        return tag_lower;
+    if let Some(found) = SUPPORTED_LANGUAGES.iter().find(|l| **l == tag_lower) {
+        return found;
     }
     match tag_lower.as_str() {
-        "zh" | "zh-cn" | "zh-hans" | "zh-sg" => "zh-Hans".into(),
-        "zh-tw" | "zh-hk" | "zh-mo" | "zh-hant" => "zh-Hant".into(),
+        "zh" | "zh-cn" | "zh-hans" | "zh-sg" => "zh-Hans",
+        "zh-tw" | "zh-hk" | "zh-mo" | "zh-hant" => "zh-Hant",
         other => {
             let base = other.split_once('-').map_or(other, |(b, _)| b);
-            if SUPPORTED.contains(&base) {
-                base.into()
-            } else {
-                "en".into()
-            }
+            SUPPORTED_LANGUAGES
+                .iter()
+                .find(|l| **l == base)
+                .copied()
+                .unwrap_or("en")
         }
     }
 }
 
-fn get_i18n(lang: &str) -> &HashMap<String, String> {
+/// The catalogue for `lang`, falling back to English for a language the
+/// bundled `i18n/all.json` does not carry. Public: the proxy's restart page
+/// reads the same words the door does.
+pub fn i18n_for(lang: &str) -> &'static HashMap<String, String> {
     static EMPTY: LazyLock<HashMap<String, String>> = LazyLock::new(HashMap::new);
     I18N_DATA
         .get(lang)
@@ -3041,7 +3068,7 @@ mod tests {
         // its own any more), so a key present in only some languages would
         // surface as an English fragment inside a translated page.
         let english: Vec<&String> = {
-            let mut keys: Vec<&String> = get_i18n("en").keys().collect();
+            let mut keys: Vec<&String> = i18n_for("en").keys().collect();
             keys.sort();
             keys
         };
@@ -3049,8 +3076,8 @@ mod tests {
             !english.is_empty(),
             "the English catalogue must not be empty"
         );
-        for lang in SUPPORTED {
-            let i18n = get_i18n(lang);
+        for lang in SUPPORTED_LANGUAGES {
+            let i18n = i18n_for(lang);
             let mut keys: Vec<&String> = i18n.keys().collect();
             keys.sort();
             assert_eq!(
@@ -5195,7 +5222,7 @@ mod tests {
     #[tokio::test]
     async fn test_fallback_page_escapes_hostile_catalogue_values() {
         let state = fallback_state(InfoStatus::Ready, None, BackendState::Unknown);
-        let mut i18n: HashMap<String, String> = get_i18n("en").clone();
+        let mut i18n: HashMap<String, String> = i18n_for("en").clone();
         let hostile = r#"a&b<c>"d'e<script>alert(1)</script>"#;
         // The proxy endpoint travels through the split helpers into pair_tag,
         // i.e. down the OTHER escaping path; give it hostile input too, or a
@@ -5292,7 +5319,7 @@ mod tests {
     /// empty) — the SPA announces this string through its aria-live region.
     #[test]
     fn test_probe_message_falls_back_to_english() {
-        let mut i18n: HashMap<String, String> = get_i18n("en").clone();
+        let mut i18n: HashMap<String, String> = i18n_for("en").clone();
         assert_eq!(
             probe_message(&i18n, "status_building", ""),
             "The service is currently being rebuilt. Please wait a moment"
@@ -5639,7 +5666,7 @@ mod tests {
         std::fs::write(&path, format!("{:<96}", "0.1.0 master:e1f2a3b")).unwrap();
         let mut state = fallback_state(InfoStatus::Landing, None, BackendState::Unknown);
         state.binary_programs = vec![path.to_string_lossy().into_owned()];
-        let html = render_fallback_page(get_i18n("en"), "en", &state, true).await;
+        let html = render_fallback_page(i18n_for("en"), "en", &state, true).await;
         assert!(
             html.contains("<span class=\"mk-seg mk-seg--muted\">master:</span>"),
             "branch head must be its own muted block"
@@ -5662,7 +5689,7 @@ mod tests {
             ("offline", "status_offline", "error"),
         ] {
             assert_eq!(badge_variant(state), badge, "{state}");
-            let i18n = get_i18n("en");
+            let i18n = i18n_for("en");
             assert!(
                 i18n.contains_key(key),
                 "state {state} needs catalogue key {key}"

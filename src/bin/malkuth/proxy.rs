@@ -10,7 +10,7 @@
 use std::{
     collections::HashMap,
     net::SocketAddr,
-    sync::{Arc, LazyLock, RwLock},
+    sync::{Arc, LazyLock, OnceLock, RwLock},
     time::{Duration, Instant},
 };
 use tokio::{
@@ -211,12 +211,20 @@ async fn handle_client(
                 // turns "connection dropped, retry" into "parse this as your
                 // answer, give up" (regressed every line-protocol consumer;
                 // see the CLI integration tests vs #138).
-                if client_looks_like_http(&client).await {
-                    debug!(%peer, "no healthy backend; serving maintenance page");
-                    let _ = client.write_all(maintenance_response().as_slice()).await;
-                    let _ = client.shutdown().await;
-                } else {
-                    debug!(%peer, "no healthy backend; closing client");
+                match read_http_head(&client).await {
+                    Some(head) => {
+                        // Answer in the browser's language; a client without
+                        // `Accept-Language` gets the English catalogue.
+                        let lang = malkuth::info_page::negotiate_language(
+                            accept_language(&head).unwrap_or(""),
+                        );
+                        debug!(%peer, lang, "no healthy backend; serving restart page");
+                        let _ = client
+                            .write_all(maintenance_response(lang).as_slice())
+                            .await;
+                        let _ = client.shutdown().await;
+                    }
+                    None => debug!(%peer, "no healthy backend; closing client"),
                 }
                 return Ok(());
             }
@@ -242,25 +250,97 @@ use tokio::io::AsyncWriteExt as _;
 /// out into the legacy hangup. Paid only on the no-backend path.
 const HTTP_SNIFF_WINDOW: Duration = Duration::from_millis(500);
 
+/// How much of the request head to peek for. The page answers in the browser's
+/// own language, which means reading `Accept-Language` out of a head that is
+/// still queued on the socket: `peek` never consumes, so the request the
+/// backend will receive is byte-for-byte untouched. 2 KiB covers a normal
+/// navigation head; a longer one (oversized cookies) degrades to the English
+/// fallback instead of delaying the reply.
+const HTTP_HEAD_PEEK_BYTES: usize = 2048;
+
 /// Request methods that mark the client as HTTP (RFC 9110 §9 + RFC 5789).
 const HTTP_METHODS: [&str; 9] = [
     "GET", "HEAD", "POST", "PUT", "DELETE", "CONNECT", "OPTIONS", "TRACE", "PATCH",
 ];
 
-/// Does the client's first byte burst look like an HTTP request line? Peeks
-/// without consuming, so a "no" (or a timeout — silent / server-first client)
-/// leaves the socket byte-for-byte untouched for the legacy hangup path.
-async fn client_looks_like_http(client: &TcpStream) -> bool {
-    let mut buf = [0u8; 16];
-    let n = match tokio::time::timeout(HTTP_SNIFF_WINDOW, client.peek(&mut buf)).await {
-        Ok(Ok(n)) => n,
-        _ => return false, // silent / errored client: not HTTP
-    };
-    let head = &buf[..n];
+/// Seconds between the page's self-retries. One number feeds the `Retry-After`
+/// header, the meta refresh and the scripted reload: they were three
+/// independent literals, which is how a page ends up reloading on a cadence
+/// its own header contradicts.
+const RETRY_AFTER_SECS: u32 = 3;
+
+/// The mark the page shows: `src/info_page/logo.webp` resized to 112×112 —
+/// twice the 3.5rem display box, so it stays sharp on a 2× screen. A ~9 KB
+/// derivative rather than the door's 224 KB original: this reply is written on
+/// every connection while no backend answers.
+///
+/// Regenerate from the source logo:
+/// `convert src/info_page/logo.webp -resize 112x112 -define webp:method=6 src/info_page/logo-112.webp`
+const LOGO_SMALL_WEBP: &[u8] = include_bytes!("../../info_page/logo-112.webp");
+
+/// The logo as the data URI the template inlines (encoded once).
+static LOGO_DATA_URI: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "data:image/webp;base64,{}",
+        malkuth::info_page::base64_encode(LOGO_SMALL_WEBP)
+    )
+});
+
+/// One rendered page per supported language, filled on first use: a restart
+/// loop reloads this page every few seconds, so neither the substitutions nor
+/// the logo's base64 encoding may run per connection.
+static MAINTENANCE_BODIES: LazyLock<Vec<(&'static str, OnceLock<String>)>> = LazyLock::new(|| {
+    malkuth::info_page::SUPPORTED_LANGUAGES
+        .iter()
+        .map(|lang| (*lang, OnceLock::new()))
+        .collect()
+});
+
+/// Is the client's first byte burst an HTTP request line? Peeks without
+/// consuming, so a "no" (or a timeout — silent / server-first client) leaves
+/// the socket byte-for-byte untouched for the legacy hangup path.
+fn head_looks_like_http(head: &[u8]) -> bool {
     HTTP_METHODS.iter().any(|m| {
         head.len() > m.len()
             && head[..m.len()].eq_ignore_ascii_case(m.as_bytes())
             && head[m.len()] == b' '
+    })
+}
+
+/// Read (never consume) the client's HTTP request head.
+///
+/// `Some(head)` only for clients that announced an HTTP request; everything
+/// else keeps the legacy hangup. The head is returned so the page can answer
+/// in the browser's language — a half-delivered or oversized burst simply
+/// yields the headers that did arrive, and a missing `Accept-Language` falls
+/// back to English ([`malkuth::info_page::negotiate_language`]).
+async fn read_http_head(client: &TcpStream) -> Option<String> {
+    let mut buf = [0u8; HTTP_HEAD_PEEK_BYTES];
+    let n = tokio::time::timeout(HTTP_SNIFF_WINDOW, client.peek(&mut buf))
+        .await
+        .ok()?
+        .ok()?;
+    let head = &buf[..n];
+    if !head_looks_like_http(head) {
+        return None;
+    }
+    // Cut at the last complete CRLF: a header split across packets must not be
+    // parsed from a half line.
+    let complete = head
+        .windows(2)
+        .rposition(|w| w == b"\r\n")
+        .map_or(n, |i| i + 2);
+    Some(String::from_utf8_lossy(&head[..complete]).into_owned())
+}
+
+/// `Accept-Language` out of a raw request head. Header names are
+/// case-insensitive; the request line itself is skipped (it has no colon).
+fn accept_language(head: &str) -> Option<&str> {
+    head.lines().skip(1).find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        name.trim()
+            .eq_ignore_ascii_case("accept-language")
+            .then(|| value.trim())
     })
 }
 
@@ -269,14 +349,14 @@ async fn client_looks_like_http(client: &TcpStream) -> bool {
 /// restart (seconds) degrades into a brief pause instead of a blanket 502.
 /// Byte-oriented by design — the proxy is protocol-agnostic and this is the
 /// one place it speaks HTTP; it is only served to clients whose first bytes
-/// announce an HTTP request (see `client_looks_like_http`).
-fn maintenance_response() -> Vec<u8> {
-    let body = MAINTENANCE_BODY.as_str();
+/// announce an HTTP request (see [`read_http_head`]).
+fn maintenance_response(lang: &'static str) -> Vec<u8> {
+    let body = maintenance_body(lang);
     format!(
         "HTTP/1.1 503 Service Unavailable\r\n\
          Content-Type: text/html; charset=utf-8\r\n\
          Cache-Control: no-store\r\n\
-         Retry-After: 3\r\n\
+         Retry-After: {RETRY_AFTER_SECS}\r\n\
          X-Content-Type-Options: nosniff\r\n\
          Connection: close\r\n\
          Content-Length: {}\r\n\
@@ -287,51 +367,116 @@ fn maintenance_response() -> Vec<u8> {
     .into_bytes()
 }
 
-/// Template for the no-backend 503 page. Two style placeholders are filled
-/// from the generated snapshot ([`MAINTENANCE_TOKENS_CSS`] and
-/// [`MAINTENANCE_SPINNER_CSS`]) exactly once at first use.
+/// The page for `lang`, rendered once (see [`MAINTENANCE_BODIES`]). An unknown
+/// tag falls to English, mirroring the catalogue's own fallback.
+fn maintenance_body(lang: &'static str) -> &'static str {
+    let slot = MAINTENANCE_BODIES
+        .iter()
+        .find(|(name, _)| *name == lang)
+        .unwrap_or(&MAINTENANCE_BODIES[0]);
+    slot.1
+        .get_or_init(|| render_maintenance_body(slot.0))
+        .as_str()
+}
+
+/// The door's card in its "waiting for the backend" state: the same markup
+/// classes, the same compiled rules ([`MAINTENANCE_CARD_CSS`] is sliced from
+/// the stylesheet the door ships), the same theme snapshot and the same
+/// catalogue wording — so a restart looks like the door pausing, not like a
+/// different product. Only the per-request data the door would show is absent
+/// here: with no backend answering there is nothing to report.
+fn render_maintenance_body(lang: &str) -> String {
+    let i18n = malkuth::info_page::i18n_for(lang);
+    let text = |key: &str| match i18n.get(key) {
+        Some(value) => malkuth::info_page::html_escape(value),
+        None => String::new(),
+    };
+    // Waiting copy: this page refreshes itself on a timer, it does not redirect
+    // anywhere, and it says so in the same sentence the door uses when it is
+    // already counting down to a reload.
+    let (retry_before, retry_after) = malkuth::info_page::countdown_wording(i18n, false);
+    let slots: [(&str, String); 12] = [
+        ("{{MALKUTH_LANG}}", lang.to_string()),
+        (
+            "{{MALKUTH_DIR}}",
+            if lang == "ar" { "rtl" } else { "ltr" }.to_string(),
+        ),
+        ("{{MALKUTH_TITLE}}", text("title")),
+        ("{{MALKUTH_HEADING}}", text("heading")),
+        ("{{MALKUTH_TAGLINE}}", text("tagline")),
+        ("{{MALKUTH_STATUS}}", text("status_starting")),
+        (
+            "{{MALKUTH_RETRY_BEFORE}}",
+            malkuth::info_page::html_escape(&retry_before),
+        ),
+        (
+            "{{MALKUTH_RETRY_AFTER}}",
+            malkuth::info_page::html_escape(&retry_after),
+        ),
+        ("{{MALKUTH_RETRY_SECS}}", RETRY_AFTER_SECS.to_string()),
+        (
+            "{{MALKUTH_RETRY_MS}}",
+            (u64::from(RETRY_AFTER_SECS) * 1000).to_string(),
+        ),
+        ("{{MALKUTH_REFRESH}}", text("refresh_label")),
+        ("{{MALKUTH_FOOTER}}", text("footer")),
+    ];
+    let mut body = MAINTENANCE_BODY_TEMPLATE.to_string();
+    for (marker, value) in slots {
+        body = body.replace(marker, &value);
+    }
+    body.replace("{{MALKUTH_LOGO}}", LOGO_DATA_URI.as_str())
+        .replace(
+            "{{MALKUTH_VERSION}}",
+            &malkuth::info_page::html_escape(crate::DEFAULT_VERSION),
+        )
+        .replace("/*__CARD__*/", MAINTENANCE_CARD_CSS)
+        .replace("/*__TOKENS__*/", MAINTENANCE_TOKENS_CSS)
+        .replace("/*__SPINNER__*/", MAINTENANCE_SPINNER_CSS)
+}
+
+/// Template for the 503 page. The style blobs are filled from the generated
+/// snapshot ([`MAINTENANCE_CARD_CSS`] / [`MAINTENANCE_TOKENS_CSS`] /
+/// [`MAINTENANCE_SPINNER_CSS`]); everything a language varies is a marker the
+/// renderer above substitutes. The final three rules are the only layout-level
+/// reset the page owns: the door's base sheet lives in the SPA, not in the
+/// card slice.
 const MAINTENANCE_BODY_TEMPLATE: &str = r#"<!doctype html>
-<html lang="en">
+<html lang="{{MALKUTH_LANG}}" dir="{{MALKUTH_DIR}}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark light">
-<meta http-equiv="refresh" content="3">
+<meta http-equiv="refresh" content="{{MALKUTH_RETRY_SECS}}">
 <meta name="robots" content="noindex">
-<title>Malkuth — service restarting</title>
+<title>{{MALKUTH_TITLE}}</title>
 <style>
+/*__CARD__*/
 /*__TOKENS__*/
 /*__SPINNER__*/
-*{box-sizing:border-box}
-body{margin:0;min-height:100vh;display:grid;place-items:center;padding:var(--space-24,1.5rem);
-  background:rgb(var(--color-background));color:rgb(var(--color-text));
-  font:var(--text-base,15px)/1.7 system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
-main{text-align:center;max-width:34rem}
-.mk-ring{display:grid;place-items:center;margin-block-end:var(--space-18,.9rem)}
-h1{font-size:var(--text-lg,1.125rem);font-weight:600;margin:0}
-p{color:rgb(var(--color-text-secondary));font-size:var(--text-sm,.875rem);margin:var(--space-4,.25rem) 0 0}
-.alt{color:rgb(var(--color-text-tertiary));font-size:var(--text-xs,.75rem)}
+*,:before,:after{box-sizing:border-box;border-style:solid;border-width:0}
+html{line-height:1.5}
+body{margin:0}
 </style>
 </head>
 <body>
-<main role="status">
-  <div class="mk-ring"><div class="hk-spinner hk-spinner-lg" aria-hidden="true"></div></div>
-  <h1>Service is restarting</h1>
-  <p>This page will retry automatically — usually ready within seconds.</p>
-  <p class="alt" lang="zh-Hans">服务正在重启，本页会自动重试，通常几秒内即可恢复。</p>
+<main class="mk-page">
+  <div class="hk-card mk-card"><div class="hk-card-body">
+    <header class="mk-head">
+      <div class="hk-logo mk-logo" style="line-height:0"><img class="hk-logo-img" src="{{MALKUTH_LOGO}}" alt="" width="56" height="56" style="width:3.5rem;height:3.5rem"></div>
+      <h1 class="mk-title">{{MALKUTH_HEADING}}</h1>
+      <p class="mk-tagline">{{MALKUTH_TAGLINE}}</p>
+    </header>
+    <div class="mk-status" role="status"><span class="hk-spinner hk-spinner-md" aria-hidden="true"></span><span class="hk-badge hk-badge-warning" data-size="md" data-pill data-pulse><span data-el="dot"></span>{{MALKUTH_STATUS}}</span></div>
+    <p class="mk-retry"><span>{{MALKUTH_RETRY_BEFORE}}</span><strong class="mk-countdown">{{MALKUTH_RETRY_SECS}}</strong><span>{{MALKUTH_RETRY_AFTER}}</span></p>
+    <div class="mk-actions"><a class="hk-btn hk-btn-primary hk-btn-sm" href=""><span class="hk-btn-label">{{MALKUTH_REFRESH}}</span></a></div>
+    <footer class="mk-footer"><span>{{MALKUTH_FOOTER}}</span><span class="mk-version">v{{MALKUTH_VERSION}}</span></footer>
+  </div></div>
 </main>
-<script>setTimeout(function(){location.reload()},3000)</script>
+<script>setTimeout(function(){location.reload()},{{MALKUTH_RETRY_MS}})</script>
 </body>
 </html>
 "#;
-
-/// The rendered 503 page. Assembled once: the substitution is pure and the
-/// proxy hot path must not pay for it per connection.
-static MAINTENANCE_BODY: LazyLock<String> = LazyLock::new(|| {
-    MAINTENANCE_BODY_TEMPLATE
-        .replace("/*__TOKENS__*/", MAINTENANCE_TOKENS_CSS)
-        .replace("/*__SPINNER__*/", MAINTENANCE_SPINNER_CSS)
-});
 
 /// fnv-1a 64-bit.
 fn hash64(s: impl AsRef<str>) -> u64 {
@@ -387,9 +532,16 @@ mod tests {
         }
     }
 
+    fn catalogue(lang: &str) -> &'static HashMap<String, String> {
+        malkuth::info_page::i18n_for(lang)
+    }
+
+    /// `Content-Length` must equal the body's bytes exactly, and the page must
+    /// be rendered once per language rather than once per connection (this
+    /// reply is rewritten every few seconds while a pod restarts).
     #[test]
     fn maintenance_head_declares_the_exact_body_length() {
-        let resp = maintenance_response();
+        let resp = maintenance_response("en");
         let text = std::str::from_utf8(&resp).unwrap();
         let (head, body) = text.split_once("\r\n\r\n").unwrap();
         let len: usize = head
@@ -400,56 +552,184 @@ mod tests {
             .unwrap();
         assert_eq!(len, body.len(), "declared vs actual body bytes");
         assert!(head.contains("HTTP/1.1 503 Service Unavailable"));
-        assert!(head.contains("Retry-After: 3"));
+        assert!(
+            head.contains(&format!("Retry-After: {RETRY_AFTER_SECS}")),
+            "the header cadence must be the page's own constant: {head}"
+        );
         assert!(head.contains("X-Content-Type-Options: nosniff"));
         assert!(head.contains("Cache-Control: no-store"));
+        assert_eq!(
+            maintenance_body("en").as_ptr(),
+            maintenance_body("en").as_ptr(),
+            "restart page must be rendered once per language, not per connection"
+        );
     }
 
-    /// The 503 page's palette must be the hikari snapshot the SPA applies:
-    /// both come from `hikari-tokens.json` via build.rs. This pins the
-    /// CONSUMPTION side — the page references token names (no hand-copied
-    /// hex), and the inline declarations equal the generated maps per scheme.
-    ///
-    /// It replaces the old "mirror the Tera template's light block" test: that
-    /// one parsed the hand-written info-page template, which no longer exists.
+    /// The page is the door's card, not a second design: the door's own class
+    /// grammar, and every slot the card has (mark, heading, tagline, state
+    /// badge, countdown, retry action, footer). Only the per-request data rows
+    /// are absent — with no backend answering there is nothing to report.
     #[test]
-    fn maintenance_page_consumes_the_generated_hikari_theme() {
-        fn root_decls(css: &str) -> HashMap<&str, &str> {
-            let inner = css
-                .split_once(":root{")
-                .and_then(|(_, rest)| rest.split_once('}'))
-                .map(|(decls, _)| decls)
-                .expect("expected a :root{...} token block");
-            inner
-                .split(';')
-                .filter_map(|decl| decl.split_once(':'))
-                .map(|(name, value)| (name.trim(), value.trim()))
-                .collect()
+    fn maintenance_page_is_the_door_card_shell() {
+        let body = maintenance_body("en");
+        for placeholder in ["{{MALKUTH_", "__CARD__", "__TOKENS__", "__SPINNER__"] {
+            assert!(
+                !body.contains(placeholder),
+                "unsubstituted placeholder `{placeholder}` left in the page"
+            );
+        }
+        for shell in [
+            r#"<main class="mk-page">"#,
+            r#"class="hk-card mk-card""#,
+            r#"class="hk-card-body""#,
+            r#"class="mk-head""#,
+            r#"class="hk-logo mk-logo""#,
+            r#"class="hk-logo-img""#,
+            r#"class="mk-title""#,
+            r#"class="mk-tagline""#,
+            r#"role="status""#,
+            r#"class="hk-spinner hk-spinner-md""#,
+            r#"class="hk-badge hk-badge-warning""#,
+            r#"data-pulse"#,
+            r#"class="mk-countdown""#,
+            r#"class="mk-actions""#,
+            r#"class="hk-btn hk-btn-primary hk-btn-sm""#,
+            r#"class="mk-footer""#,
+            r#"class="mk-version""#,
+        ] {
+            assert!(body.contains(shell), "card shell lost `{shell}`");
+        }
+        // One live region, one heading — and the page says which product it is
+        // in the door's own words.
+        assert_eq!(
+            body.matches(r#"role="status""#).count(),
+            1,
+            "one live region"
+        );
+        assert_eq!(body.matches("<h1").count(), 1, "one heading");
+        assert!(body.contains(r#"<html lang="en" dir="ltr">"#), "lang/dir");
+        let en = catalogue("en");
+        assert!(
+            body.contains(&format!(r#"<title>{}</title>"#, en["title"])),
+            "title must come from the catalogue"
+        );
+        assert!(body.contains(en["heading"].as_str()), "heading");
+        assert!(body.contains(en["status_starting"].as_str()), "state badge");
+        assert!(body.contains(en["refresh_label"].as_str()), "retry action");
+        assert!(body.contains(en["footer"].as_str()), "footer");
+        assert!(
+            body.contains(&format!("v{}", crate::DEFAULT_VERSION)),
+            "footer must carry the running version"
+        );
+        // Nothing can be loaded over the wire on this path: the mark is inlined.
+        assert!(
+            body.contains(r#"src="data:image/webp;base64,"#),
+            "logo must be an inline data URI"
+        );
+        // Header, meta refresh, visible countdown and scripted reload agree.
+        let secs = RETRY_AFTER_SECS.to_string();
+        let millis = u64::from(RETRY_AFTER_SECS) * 1000;
+        assert!(
+            body.contains(&format!(r#"<meta http-equiv="refresh" content="{secs}">"#)),
+            "meta refresh must match the header"
+        );
+        assert!(
+            body.contains(&format!(r#"<strong class="mk-countdown">{secs}</strong>"#)),
+            "countdown must match the header"
+        );
+        assert!(
+            body.contains(&format!(
+                "setTimeout(function(){{location.reload()}},{millis})"
+            )),
+            "scripted reload must match the header"
+        );
+        assert!(body.contains(r#"<meta name="color-scheme" content="dark light">"#));
+    }
+
+    /// The card is painted by the door's own compiled rules, sliced out of the
+    /// shipped stylesheet at build time — never by a hand-copied subset — and
+    /// its colours come from the same scheme snapshot the door applies.
+    #[test]
+    fn maintenance_page_consumes_the_generated_card_rules() {
+        // The page carries two `:root` blocks — the card slice's design scale
+        // and the theme snapshot. Pick the one that paints colours.
+        fn color_root(css: &str) -> Option<HashMap<&str, &str>> {
+            let mut cursor = 0;
+            while let Some(offset) = css[cursor..].find(":root{") {
+                let start = cursor + offset + ":root{".len();
+                let end = start + css[start..].find('}')?;
+                let block = &css[start..end];
+                if block.contains("--color-background:") {
+                    return Some(
+                        block
+                            .split(';')
+                            .filter_map(|decl| decl.split_once(':'))
+                            .map(|(name, value)| (name.trim(), value.trim()))
+                            .collect(),
+                    );
+                }
+                cursor = end;
+            }
+            None
         }
 
-        let body = MAINTENANCE_BODY.as_str();
-        // Both placeholders are gone and nothing was substituted twice.
-        assert!(!body.contains("__TOKENS__"));
-        assert!(!body.contains("__SPINNER__"));
-
+        let body = maintenance_body("en");
         let style = body
             .split_once("<style>")
             .and_then(|(_, rest)| rest.split_once("</style>"))
             .map(|(css, _)| css)
-            .expect("503 page must inline one <style> block");
+            .expect("restart page must inline one <style> block");
 
-        // No comment-out escape hatch: the palette may only arrive through the
-        // generated snapshot (the old template test parsed comments for this).
-        assert!(
-            !style.contains("/*"),
-            "503 style block must stay comment-free"
-        );
+        // Comment-free and free of the pre-hikari palette: nothing scribbled
+        // over, nothing hand-picked.
+        assert!(!style.contains("/*"), "style block must stay comment-free");
         for legacy in ["#101418", "#f5f5f0", "#7aa2f7"] {
-            assert!(
-                !style.contains(legacy),
-                "503 page must not carry the pre-hikari literal {legacy}"
-            );
+            assert!(!style.contains(legacy), "pre-hikari literal {legacy}");
         }
+
+        // The card slice: the door's rules, verbatim.
+        for rule in [
+            ".mk-page{",
+            ".mk-card{",
+            ".mk-head{",
+            ".mk-title{",
+            ".mk-tagline{",
+            ".mk-status{",
+            ".mk-retry{",
+            ".mk-countdown{",
+            ".mk-actions{",
+            ".mk-footer{",
+            ".hk-card{",
+            ".hk-card-body{",
+            ".hk-badge-warning{",
+            ".hk-btn-primary{",
+            "@keyframes mk-window-in",
+            "@keyframes hk-badge-dot-pulse",
+        ] {
+            assert!(style.contains(rule), "card slice lacks `{rule}`");
+        }
+        // The design scale the slice reads travels with it…
+        assert!(
+            style.contains("--space-16:1rem"),
+            "card slice must carry the design scale it consumes"
+        );
+        // …while colour tokens may only ever arrive as `var(--color-…)`
+        // lookups: a declaration in the card slice would pin both schemes to
+        // one palette. Every occurrence there must sit right after `var(`.
+        let bytes = MAINTENANCE_CARD_CSS.as_bytes();
+        let mut at = 0;
+        let mut declarations = 0;
+        while let Some(offset) = MAINTENANCE_CARD_CSS[at..].find("--color-") {
+            let idx = at + offset;
+            if idx < 4 || &bytes[idx - 4..idx] != b"var(" {
+                declarations += 1;
+            }
+            at = idx + "--color-".len();
+        }
+        assert_eq!(
+            declarations, 0,
+            "the card slice must not declare colour tokens (scheme snapshot owns them)"
+        );
 
         // Exactly one light-scheme override, and it follows the dark default.
         assert_eq!(
@@ -462,59 +742,66 @@ mod tests {
         let (dark_css, light_css) = style
             .split_once("@media (prefers-color-scheme: light)")
             .expect("light override present");
-
-        let dark = root_decls(dark_css);
-        let light = root_decls(light_css);
+        let dark = color_root(dark_css).expect("dark token block");
+        let light = color_root(light_css).expect("light token block");
         for (name, value) in DESIGN_TOKENS_DARK {
             assert_eq!(dark.get(name), Some(value), "dark token {name} drifted");
         }
         for (name, value) in DESIGN_TOKENS_LIGHT {
             assert_eq!(light.get(name), Some(value), "light token {name} drifted");
         }
-
-        // The page's own rules must consume semantic tokens, and every token
-        // it names has to exist in the snapshot — a typo would otherwise fall
-        // back to a var() default and silently paint the wrong colour.
         for consumed in [
             "background:rgb(var(--color-background))",
             "color:rgb(var(--color-text))",
             "color:rgb(var(--color-text-secondary))",
             "color:rgb(var(--color-text-tertiary))",
         ] {
-            assert!(
-                style.contains(consumed),
-                "503 page must consume `{consumed}`"
-            );
-        }
-        for name in [
-            "--color-background",
-            "--color-text",
-            "--color-text-secondary",
-            "--color-text-tertiary",
-            "--color-border",
-            "--color-primary",
-        ] {
-            assert!(dark.contains_key(name), "dark snapshot lacks {name}");
-            assert!(light.contains_key(name), "light snapshot lacks {name}");
+            assert!(style.contains(consumed), "page must consume `{consumed}`");
         }
 
         // The spinner is hikari's compiled component sheet, not a redraw.
-        assert!(body.contains("hk-spinner hk-spinner-lg"), "spinner markup");
         assert!(
             body.contains("@keyframes hk-spinner-rotate"),
             "spinner keyframes"
         );
         assert!(
-            body.contains("border-top-color:rgb(var(--color-primary))"),
+            style.contains("border-top-color:rgb(var(--color-primary))"),
             "spinner arc must ride the theme primary"
         );
 
-        // Long-standing behaviour: self-retry, both languages, single status role.
-        assert!(body.contains(r#"<meta name="color-scheme" content="dark light">"#));
-        assert!(body.contains("setTimeout(function(){location.reload()},3000)"));
-        assert_eq!(body.matches(r#"role="status""#).count(), 1);
-        assert!(body.contains("Service is restarting"));
-        assert!(body.contains("服务正在重启"));
+        // The page inlines the card slice, not the door's whole stylesheet: a
+        // restart reply must stay small enough to serve on every connection.
+        assert!(
+            style.len() < 16 * 1024,
+            "restart page style block grew to {} B — is the whole sheet inlined?",
+            style.len()
+        );
+    }
+
+    /// The request head is read without being consumed: the bytes still queued
+    /// are byte-for-byte the request the backend receives.
+    #[tokio::test]
+    async fn reading_the_head_leaves_the_request_untouched() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let (mut server, _) = listener.accept().await.unwrap();
+        let request = b"GET /x HTTP/1.1\r\nHost: demo\r\nAccept-Language: ja\r\n\r\n";
+        client.write_all(request).await.unwrap();
+        let head = read_http_head(&server).await.expect("HTTP head");
+        assert_eq!(accept_language(&head), Some("ja"));
+        let mut seen = vec![0u8; request.len()];
+        server.read_exact(&mut seen).await.unwrap();
+        assert_eq!(seen, request, "peeking must not consume the request");
+    }
+
+    #[test]
+    fn accept_language_header_is_matched_case_insensitively() {
+        let head = "GET / HTTP/1.1\r\nhost: demo\r\nACCEPT-LANGUAGE: zh-TW\r\n\r\n";
+        assert_eq!(accept_language(head), Some("zh-TW"));
+        assert_eq!(accept_language("GET / HTTP/1.1\r\n\r\n"), None);
+        assert_eq!(accept_language("ping\r\n"), None);
     }
 
     #[tokio::test]
@@ -542,8 +829,12 @@ mod tests {
         }
         let text = String::from_utf8_lossy(&seen);
         assert!(text.starts_with("HTTP/1.1 503"), "got: {text}");
-        assert!(text.contains("Service is restarting"), "{text}");
-        assert!(text.contains("服务正在重启"), "{text}");
+        assert!(text.contains(r#"<main class="mk-page">"#), "{text}");
+        assert!(text.contains(r#"<html lang="en" dir="ltr">"#), "{text}");
+        assert!(
+            text.contains(catalogue("en")["status_starting"].as_str()),
+            "{text}"
+        );
         server.abort();
     }
 
