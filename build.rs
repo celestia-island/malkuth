@@ -498,11 +498,14 @@ fn assert_card_slice_shape(card_css: &str, source: &Path) {
 /// slice reads must be supplied where the page expects it to come from:
 ///
 /// * a **colour** token (`--color-*` or the snapshot's `--hi-color-*` alias
-///   family) may only be painted by the theme snapshot — the same rule
-///   `scripts/css-rules.mjs` enforces by leaving colour declarations out of
-///   the slice. A bare lookup naming one must be painted in BOTH schemes: a
-///   key present in only one map would silently leave that scheme unpainted
-///   (and `tokens_css` does not warn — it just emits what the map has).
+///   family) is painted by the theme snapshot; a slice may also declare one
+///   deliberately (an override), which this check accepts — the extractor
+///   never produces such a declaration (`scripts/css-rules.mjs` leaves colour
+///   declarations out of the slice), so today this arm is latent. A bare
+///   lookup naming a colour needs BOTH scheme maps to paint it: a key present
+///   in only one map would silently leave that scheme unpainted (and
+///   `tokens_css` does not warn — it just emits what the map has). The
+///   `--color-*` declaration ban lives in `assert_card_slice_shape`.
 /// * anything else must be declared by the slice itself (its `:root` scale or
 ///   a component-local hook such as `--hk-badge-text`).
 ///
