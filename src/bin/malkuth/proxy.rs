@@ -877,6 +877,19 @@ mod tests {
         }
     }
 
+    /// The cadence's VALUE is a product decision, not an internal detail: it
+    /// matches the door's redirect beat (`FALLBACK_REDIRECT_SECS`), and this
+    /// pin is what makes changing the constant a reviewed event instead of a
+    /// silent one.
+    #[test]
+    fn retry_cadence_matches_the_door_redirect() {
+        assert_eq!(
+            RETRY_AFTER_SECS,
+            malkuth::info_page::FALLBACK_REDIRECT_SECS,
+            "the restart page must keep the door's 3s beat"
+        );
+    }
+
     #[test]
     fn accept_language_header_is_matched_case_insensitively() {
         let head = "GET / HTTP/1.1\r\nhost: demo\r\nACCEPT-LANGUAGE: zh-TW\r\n\r\n";

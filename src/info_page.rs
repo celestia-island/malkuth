@@ -2036,7 +2036,10 @@ const FALLBACK_RETRY_SECS: u32 = 10;
 
 /// Redirecting a visitor into a reachable backend is a 3s beat (master's
 /// landing countdown); waiting out a rebuild is the slower retry cadence.
-const FALLBACK_REDIRECT_SECS: u32 = 3;
+///
+/// Public so the proxy's restart page can pin its own retry cadence to the
+/// same beat (see `proxy::tests::retry_cadence_matches_the_door_redirect`).
+pub const FALLBACK_REDIRECT_SECS: u32 = 3;
 
 /// Does this state self-refresh at all? This is the STATE axis only — the
 /// capability axis (may a reload actually reach a backend?) is ANDed in by

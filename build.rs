@@ -315,6 +315,12 @@ fn write_tokens(path: &Path, tokens: &serde_json::Value, source: &Path, dist_tru
     // itself or by the scheme snapshot. Failing the build beats shipping a
     // card whose spacing/colours silently fall out.
     assert_custom_properties_resolve(card_css, tokens, source);
+    // The slice must still BE the card: colour declarations are the snapshot's
+    // business (the page test enforces the same on the emitted constant), and
+    // an empty or thinned slice must fail here rather than ship an unstyled
+    // page — the JS extractor already guarantees this for generated artifacts,
+    // this is the guard for whatever the build actually reads.
+    assert_card_slice_shape(card_css, source);
 
     // The snapshot doubles as the contract the tests pin; only the two CSS
     // blobs are referenced from the proxy's hot path, so silence dead_code
@@ -378,6 +384,50 @@ fn write_tokens(path: &Path, tokens: &serde_json::Value, source: &Path, dist_tru
         rust_literal(card_css)
     ));
     std::fs::write(path, out).unwrap_or_else(|e| panic!("cannot write {}: {e}", path.display()));
+}
+
+/// The card slice must carry the page's anchors: the door's shell classes,
+/// the motion keyframes, the design scale — and no colour declaration of its
+/// own. A slice that fails any of these is not a truncated optimization, it is
+/// a different (or missing) page.
+fn assert_card_slice_shape(card_css: &str, source: &Path) {
+    for required in [
+        ".mk-page{",
+        ".mk-card{",
+        ".mk-head{",
+        ".mk-status{",
+        ".mk-footer{",
+        ".hk-card{",
+        ".hk-badge{",
+        ".hk-btn{",
+        "@keyframes mk-window-in",
+        "--space-16:1rem",
+        "--text-2xl:1.5rem",
+    ] {
+        assert!(
+            card_css.contains(required),
+            "{}: the restart-page card slice lacks `{required}` — regenerate the \
+             landing-page artifacts (`just gen-pages`)",
+            source.display()
+        );
+    }
+    let bytes = card_css.as_bytes();
+    let mut at = 0;
+    let mut declarations = 0;
+    while let Some(offset) = card_css[at..].find("--color-") {
+        let idx = at + offset;
+        if idx < 4 || &bytes[idx - 4..idx] != b"var(" {
+            declarations += 1;
+        }
+        at = idx + "--color-".len();
+    }
+    assert_eq!(
+        declarations,
+        0,
+        "{}: the card slice must not declare colour tokens — the scheme snapshot \
+         paints them (`just gen-pages` regenerates a clean slice)",
+        source.display()
+    );
 }
 
 /// Every required (`var(--x)` — no inline fallback) custom property the card
