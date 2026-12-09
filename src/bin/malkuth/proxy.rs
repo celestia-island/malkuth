@@ -212,13 +212,20 @@ async fn handle_client(
                 // answer, give up" (regressed every line-protocol consumer;
                 // see the CLI integration tests vs #138).
                 match read_http_head(&client).await {
-                    Some(head) => {
+                    Some((head, truncated)) => {
                         // Answer in the browser's language; a client without
-                        // `Accept-Language` gets the English catalogue.
-                        let lang = malkuth::info_page::negotiate_language(
-                            accept_language(&head).unwrap_or(""),
+                        // `Accept-Language` gets the English catalogue. The
+                        // head's truncation is logged on its own so "no header"
+                        // and "header still in flight" stay distinguishable.
+                        let accept = accept_language(&head);
+                        let lang = malkuth::info_page::negotiate_language(accept.unwrap_or(""));
+                        debug!(
+                            %peer,
+                            lang,
+                            accept_language = accept.unwrap_or("-"),
+                            head_truncated = truncated,
+                            "no healthy backend; serving restart page"
                         );
-                        debug!(%peer, lang, "no healthy backend; serving restart page");
                         let _ = client
                             .write_all(maintenance_response(lang).as_slice())
                             .await;
@@ -309,12 +316,17 @@ fn head_looks_like_http(head: &[u8]) -> bool {
 
 /// Read (never consume) the client's HTTP request head.
 ///
-/// `Some(head)` only for clients that announced an HTTP request; everything
-/// else keeps the legacy hangup. The head is returned so the page can answer
-/// in the browser's language — a half-delivered or oversized burst simply
+/// `Some((head, truncated))` only for clients that announced an HTTP request;
+/// everything else keeps the legacy hangup. The head is returned so the page
+/// can answer in the browser's language — a half-delivered or oversized burst
 /// yields the headers that did arrive, and a missing `Accept-Language` falls
 /// back to English ([`malkuth::info_page::negotiate_language`]).
-async fn read_http_head(client: &TcpStream) -> Option<String> {
+///
+/// `truncated` is reported separately from "no `Accept-Language`": a filled
+/// peek window without the terminating blank line means the header may simply
+/// not have arrived yet, and an operator reading the debug line has to be able
+/// to tell that apart from a browser that sent none.
+async fn read_http_head(client: &TcpStream) -> Option<(String, bool)> {
     let mut buf = [0u8; HTTP_HEAD_PEEK_BYTES];
     let n = tokio::time::timeout(HTTP_SNIFF_WINDOW, client.peek(&mut buf))
         .await
@@ -324,13 +336,18 @@ async fn read_http_head(client: &TcpStream) -> Option<String> {
     if !head_looks_like_http(head) {
         return None;
     }
+    let terminated = head.windows(4).any(|w| w == b"\r\n\r\n");
+    let truncated = !terminated && n == HTTP_HEAD_PEEK_BYTES;
     // Cut at the last complete CRLF: a header split across packets must not be
     // parsed from a half line.
     let complete = head
         .windows(2)
         .rposition(|w| w == b"\r\n")
         .map_or(n, |i| i + 2);
-    Some(String::from_utf8_lossy(&head[..complete]).into_owned())
+    Some((
+        String::from_utf8_lossy(&head[..complete]).into_owned(),
+        truncated,
+    ))
 }
 
 /// `Accept-Language` out of a raw request head. Header names are
@@ -373,7 +390,12 @@ fn maintenance_body(lang: &'static str) -> &'static str {
     let slot = MAINTENANCE_BODIES
         .iter()
         .find(|(name, _)| *name == lang)
-        .unwrap_or(&MAINTENANCE_BODIES[0]);
+        .or_else(|| MAINTENANCE_BODIES.first())
+        // `SUPPORTED_LANGUAGES` is the catalogue's language list — never empty.
+        // `first()` rather than `[0]` keeps the no-backend path panic-free even
+        // if that invariant ever breaks: an empty table would answer English
+        // with an empty body instead of aborting the connection mid-reply.
+        .expect("SUPPORTED_LANGUAGES must list at least one language");
     slot.1
         .get_or_init(|| render_maintenance_body(slot.0))
         .as_str()
@@ -399,7 +421,7 @@ fn render_maintenance_body(lang: &str) -> String {
         ("{{MALKUTH_LANG}}", lang.to_string()),
         (
             "{{MALKUTH_DIR}}",
-            if lang == "ar" { "rtl" } else { "ltr" }.to_string(),
+            malkuth::info_page::text_direction(lang).to_string(),
         ),
         ("{{MALKUTH_TITLE}}", text("title")),
         ("{{MALKUTH_HEADING}}", text("heading")),
@@ -789,11 +811,70 @@ mod tests {
         let (mut server, _) = listener.accept().await.unwrap();
         let request = b"GET /x HTTP/1.1\r\nHost: demo\r\nAccept-Language: ja\r\n\r\n";
         client.write_all(request).await.unwrap();
-        let head = read_http_head(&server).await.expect("HTTP head");
+        let (head, truncated) = read_http_head(&server).await.expect("HTTP head");
         assert_eq!(accept_language(&head), Some("ja"));
+        assert!(!truncated, "a complete head must not read as truncated");
         let mut seen = vec![0u8; request.len()];
         server.read_exact(&mut seen).await.unwrap();
         assert_eq!(seen, request, "peeking must not consume the request");
+
+        // An oversized head that fills the peek window without a terminating
+        // blank line is reported as truncated — that is what tells "no
+        // Accept-Language" apart from "the header is still arriving".
+        let mut long = b"GET /x HTTP/1.1\r\nCookie: ".to_vec();
+        long.extend(std::iter::repeat_n(b'a', HTTP_HEAD_PEEK_BYTES));
+        client.write_all(&long).await.unwrap();
+        let (_, truncated) = read_http_head(&server).await.expect("HTTP head");
+        assert!(truncated, "a filled window with no blank line is truncated");
+    }
+
+    /// The head is read at all so the page can answer in the browser's
+    /// language: `lang`, `dir` and the catalogue wording must follow the
+    /// negotiated tag end to end (Arabic included — RTL is the one direction
+    /// that silently breaks a layout when it is wrong).
+    #[tokio::test]
+    async fn no_backend_answers_in_the_browser_language() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let cases: &[(&str, &str, &str)] = &[
+            ("zh-CN,zh;q=0.9,en;q=0.8", "zh-Hans", "ltr"),
+            ("ar", "ar", "rtl"),
+            ("xx-YY", "en", "ltr"),
+        ];
+        for (accept, expected_lang, expected_dir) in cases {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let state = std::sync::Arc::new(ProxyState::new(Duration::from_secs(30)));
+            let server = tokio::spawn(run_proxy_on(listener, state));
+
+            let mut c = tokio::net::TcpStream::connect(addr).await.unwrap();
+            let request =
+                format!("GET / HTTP/1.1\r\nHost: demo\r\nAccept-Language: {accept}\r\n\r\n");
+            c.write_all(request.as_bytes()).await.unwrap();
+            let mut seen = Vec::new();
+            if let Err(e) = c.read_to_end(&mut seen).await {
+                // macOS closes the maintenance response with an RST; the bytes
+                // already delivered are the assertion target.
+                assert_eq!(
+                    e.kind(),
+                    std::io::ErrorKind::ConnectionReset,
+                    "unexpected read error: {e}"
+                );
+            }
+            let text = String::from_utf8_lossy(&seen);
+            assert!(text.starts_with("HTTP/1.1 503"), "got: {text}");
+            assert!(
+                text.contains(&format!(
+                    r#"<html lang="{expected_lang}" dir="{expected_dir}">"#
+                )),
+                "Accept-Language `{accept}` must select {expected_lang}/{expected_dir}: {text}"
+            );
+            let i18n = catalogue(expected_lang);
+            assert!(
+                text.contains(i18n["status_starting"].as_str()),
+                "`{accept}` page must carry the {expected_lang} status wording: {text}"
+            );
+            server.abort();
+        }
     }
 
     #[test]

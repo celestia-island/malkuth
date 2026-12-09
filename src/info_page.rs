@@ -690,7 +690,7 @@ async fn build_spa_init(state: &InfoState, lang: &str, allowed: bool) -> serde_j
     let backend = *state.backend_state.read().await;
     let (spa_state, status_key) = page_state(state, backend);
     let message = i18n.get(status_key).map_or("", |v| v.as_str());
-    let dir = if lang == "ar" { "rtl" } else { "ltr" };
+    let dir = text_direction(lang);
     serde_json::json!({
         // ── v1 keys (kept verbatim; the SPA reads all of them) ────────────
         "state": spa_state,
@@ -2099,7 +2099,7 @@ async fn render_fallback_page(
     // takes `text`.
     let raw = |key: &str| -> String { i18n.get(key).cloned().unwrap_or_default() };
     let text = |key: &str| -> String { html_escape(&raw(key)) };
-    let dir = if lang == "ar" { "rtl" } else { "ltr" };
+    let dir = text_direction(lang);
     // Reloading can only carry the visitor into the backend when this origin
     // may be proxied at all; the SPA applies the same guard through
     // `init.serve`. Without it a --serve-host mismatch door would reload
@@ -2550,6 +2550,13 @@ pub fn negotiate_language(raw: &str) -> &'static str {
     }
 
     best_lang
+}
+
+/// `dir` attribute value for a catalogue language. Public for the same reason
+/// [`negotiate_language`] is: the proxy's restart page renders the same
+/// catalogue and must pick the same bidi direction.
+pub fn text_direction(lang: &str) -> &'static str {
+    if lang == "ar" { "rtl" } else { "ltr" }
 }
 
 fn match_language(tag: &str) -> &'static str {

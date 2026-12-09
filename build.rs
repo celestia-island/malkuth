@@ -380,28 +380,38 @@ fn write_tokens(path: &Path, tokens: &serde_json::Value, source: &Path, dist_tru
     std::fs::write(path, out).unwrap_or_else(|e| panic!("cannot write {}: {e}", path.display()));
 }
 
-/// Every required (`var(--x)` — no inline fallback) custom property in `css`
-/// must be declared by `css` itself or painted by the theme snapshot.
+/// Every required (`var(--x)` — no inline fallback) custom property the card
+/// slice reads must be supplied where the page expects it to come from:
 ///
-/// Mirrors the closure `scripts/css-rules.mjs` performs at extraction time:
-/// that one runs against the compiled stylesheet, this one against whatever
-/// snapshot the build actually embeds (including the committed copy a
-/// node-less build reads), so a hand-edited artifact cannot slip through.
+/// * a **colour** token may only be painted by the theme snapshot — the same
+///   rule `scripts/css-rules.mjs` enforces by leaving colour declarations out
+///   of the slice. It is required in *both* schemes: a key present in only one
+///   map would silently leave that scheme unpainted (and `tokens_css` does not
+///   warn — it just emits what the map has).
+/// * anything else must be declared by the slice itself (its `:root` scale or
+///   a component-local hook such as `--hk-badge-text`).
+///
+/// This runs against whatever snapshot the build actually embeds — including
+/// the committed copy a node-less build reads — so a hand-trimmed artifact
+/// cannot ship a page whose spacing or colours fall out.
 fn assert_custom_properties_resolve(css: &str, tokens: &serde_json::Value, source: &Path) {
-    let mut declared: Vec<String> = Vec::new();
+    let mut snapshot: Vec<(String, String)> = Vec::new();
     for scheme in ["dark", "light"] {
         let map = tokens
             .get(scheme)
             .and_then(|v| v.as_object())
             .unwrap_or_else(|| panic!("{} lacks `{}` token map", source.display(), scheme));
-        declared.extend(map.keys().cloned());
+        for name in map.keys() {
+            snapshot.push((name.clone(), scheme.to_string()));
+        }
     }
 
     let is_name_byte = |b: u8| b.is_ascii_alphanumeric() || b == b'-' || b == b'_';
     let bytes = css.as_bytes();
 
-    // Declaration sites, `:root{--x:…}` and component-local `--x:…` alike: a
-    // custom property name immediately followed by a colon.
+    // Declaration sites inside the slice (`:root{--x:…}` and component-local
+    // `--x:…` alike): a custom property name immediately followed by a colon.
+    let mut declared: Vec<String> = Vec::new();
     let mut declared_at = 0;
     while let Some(offset) = css[declared_at..].find("--") {
         let start = declared_at + offset;
@@ -415,8 +425,8 @@ fn assert_custom_properties_resolve(css: &str, tokens: &serde_json::Value, sourc
         declared_at = end.max(start + 2);
     }
 
-    // Required lookups, `var(--x)` with no comma before the closing paren.
     let mut missing: Vec<String> = Vec::new();
+    let mut unpaired: Vec<String> = Vec::new();
     let mut cursor = 0;
     while let Some(offset) = css[cursor..].find("var(") {
         let after_open = cursor + offset + 4;
@@ -428,18 +438,34 @@ fn assert_custom_properties_resolve(css: &str, tokens: &serde_json::Value, sourc
         let end = rest
             .find(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
             .unwrap_or(rest.len());
-        if rest[end..].trim_start().starts_with(')') {
-            let name = format!("--{}", &rest[..end]);
-            if !declared.contains(&name) && !missing.contains(&name) {
-                missing.push(name);
+        // `var(--x, …)` carries its own fallback; only bare lookups are required.
+        if !rest[end..].trim_start().starts_with(')') {
+            continue;
+        }
+        let name = format!("--{}", &rest[..end]);
+        if missing.contains(&name) || unpaired.contains(&name) {
+            continue;
+        }
+        if name.starts_with("--color-") {
+            let painted: Vec<&str> = snapshot
+                .iter()
+                .filter(|(token, _)| *token == name)
+                .map(|(_, scheme)| scheme.as_str())
+                .collect();
+            if painted.len() != 2 {
+                unpaired.push(name);
             }
+        } else if !declared.contains(&name) {
+            missing.push(name);
         }
     }
-    if !missing.is_empty() {
+    if !missing.is_empty() || !unpaired.is_empty() {
         panic!(
-            "{}: the restart-page card reads custom properties nothing supplies: {}",
+            "{}: the restart-page card reads custom properties nothing supplies \
+             (no declaration in the slice: {:?}; colour tokens missing from a scheme: {:?})",
             source.display(),
-            missing.join(", ")
+            missing,
+            unpaired
         );
     }
 }

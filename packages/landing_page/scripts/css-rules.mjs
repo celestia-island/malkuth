@@ -262,6 +262,13 @@ export function extractRestartCss(css, colorTokens) {
   // on the same element chain (component hooks like `--hk-badge-text`), when
   // the theme snapshot paints it (colours), or when it resolves out of the
   // sheet's `:root` scale — transitively, since those values read each other.
+  //
+  // `var(--x, …)` lookups are deliberately NOT resolved here: the fallback is
+  // the component's own default for an override hook, and pulling a value in
+  // would silently freeze that default at build time. The consequence is that
+  // such a name may be declared nowhere and still pass — if a future design
+  // token is only ever read that way, it will fall to the browser default
+  // rather than fail the build, so give load-bearing tokens no fallback.
   const local = new Set()
   for (const rule of kept) {
     for (const decl of rule.body.split(';')) {
