@@ -561,23 +561,35 @@ fn assert_custom_properties_resolve(css: &str, tokens: &serde_json::Value, sourc
         if missing.contains(&name) || unpaired.contains(&name) {
             continue;
         }
-        if name.starts_with("--color-") || name.starts_with("--hi-color-") {
-            let painted: Vec<&str> = snapshot
+        let is_colour = name.starts_with("--color-") || name.starts_with("--hi-color-");
+        // A slice-declared colour is the author overriding the snapshot on
+        // purpose — allowed for BOTH families (the snapshot's `--hi-color-*`
+        // are pure aliases of `--color-*`, so a future slice may legitimately
+        // reference one), and `assert_card_slice_shape` separately forbids the
+        // `--color-*` family so an override can never arrive by accident. A
+        // NON-colour name must be declared by the slice; the snapshot paints
+        // only colours.
+        let snapshot_painted = is_colour && {
+            let schemes: Vec<&str> = snapshot
                 .iter()
                 .filter(|(token, _)| *token == name)
                 .map(|(_, scheme)| scheme.as_str())
                 .collect();
-            if painted.len() != 2 {
+            schemes.len() == 2
+        };
+        if !snapshot_painted && !declared.contains(&name) {
+            if is_colour {
                 unpaired.push(name);
+            } else {
+                missing.push(name);
             }
-        } else if !declared.contains(&name) {
-            missing.push(name);
         }
     }
     if !missing.is_empty() || !unpaired.is_empty() {
         panic!(
             "{}: the restart-page card reads custom properties nothing supplies \
-             (no declaration in the slice: {:?}; colour tokens missing from a scheme: {:?})",
+             (no declaration in the slice: {:?}; colour tokens not painted by \
+             both schemes and not declared in the slice: {:?})",
             source.display(),
             missing,
             unpaired
