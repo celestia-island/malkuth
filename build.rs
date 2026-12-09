@@ -9,9 +9,10 @@
 //    the fallback served when the SPA was never built, replacing the former
 //    hand-written Tera template.
 // 3. `hikari-tokens.json` carries the exact CSS custom-property maps the SPA
-//    applies at runtime plus the compiled spinner rules; it becomes the Rust
-//    constants the 503 restart page renders with, so that page cannot drift
-//    from the hikari theme the app uses.
+//    applies at runtime plus the compiled component rules (spinner, and the
+//    page-card slice the restart page lays out its card with); these become
+//    the Rust constants the 503 restart page renders with, so that page cannot
+//    drift from the hikari theme or the door's own card.
 //
 // Failure policy (deliberately explicit — the old shape had three silent
 // failure modes):
@@ -299,6 +300,27 @@ fn write_tokens(path: &Path, tokens: &serde_json::Value, source: &Path, dist_tru
         .get("spinner_css")
         .and_then(|v| v.as_str())
         .unwrap_or_else(|| panic!("{} lacks `spinner_css`", source.display()));
+    let card_css = tokens
+        .get("card_css")
+        .and_then(|v| v.as_str())
+        .unwrap_or_else(|| {
+            panic!(
+                "{} lacks `card_css` — regenerate the landing-page artifacts \
+                 (`just gen-pages`) so the restart page keeps the door's card",
+                source.display()
+            )
+        });
+    // The page inlines no base stylesheet, so every custom property the card
+    // slice reads without an inline fallback has to be supplied by the slice
+    // itself or by the scheme snapshot. Failing the build beats shipping a
+    // card whose spacing/colours silently fall out.
+    assert_custom_properties_resolve(card_css, tokens, source);
+    // The slice must still BE the card: colour declarations are the snapshot's
+    // business (the page test enforces the same on the emitted constant), and
+    // an empty or thinned slice must fail here rather than ship an unstyled
+    // page — the JS extractor already guarantees this for generated artifacts,
+    // this is the guard for whatever the build actually reads.
+    assert_card_slice_shape(card_css, source);
 
     // The snapshot doubles as the contract the tests pin; only the two CSS
     // blobs are referenced from the proxy's hot path, so silence dead_code
@@ -356,7 +378,226 @@ fn write_tokens(path: &Path, tokens: &serde_json::Value, source: &Path, dist_tru
          pub const MAINTENANCE_SPINNER_CSS: &str = \"{}\";\n",
         rust_literal(spinner_css)
     ));
+    out.push_str(&format!(
+        "/// The door card's compiled rules plus the design scale they read.\n\
+         pub const MAINTENANCE_CARD_CSS: &str = \"{}\";\n",
+        rust_literal(card_css)
+    ));
     std::fs::write(path, out).unwrap_or_else(|e| panic!("cannot write {}: {e}", path.display()));
+}
+
+/// The card slice must carry the page's anchors: the door's shell classes,
+/// the motion keyframes, the design scale — and no colour declaration of its
+/// own.
+///
+/// Anchors are `selector{` PAIRS: the closing brace is part of the needle, so
+/// a thinned slice cannot satisfy a rule by leaving its name as a bare
+/// substring. The list is the template's own class inventory (every class the
+/// restart markup places, minus what the spinner blob supplies), so a template
+/// edit and this list fail together instead of silently apart.
+fn assert_card_slice_shape(card_css: &str, source: &Path) {
+    for required in [
+        // Page shell (template: <main class="mk-page"> …).
+        ".mk-page{",
+        ".mk-card{",
+        ".mk-head{",
+        ".mk-logo{",
+        ".mk-title{",
+        ".mk-tagline{",
+        ".mk-status{",
+        ".mk-retry{",
+        ".mk-countdown{",
+        ".mk-actions{",
+        ".mk-footer{",
+        ".mk-version{",
+        // Components the template places.
+        ".hk-card{",
+        ".hk-card-body{",
+        ".hk-logo{",
+        ".hk-logo-img{",
+        ".hk-badge{",
+        ".hk-badge-warning{",
+        ".hk-btn{",
+        ".hk-btn-sm{",
+        ".hk-btn-primary{",
+        ".hk-btn-label{",
+        // Motion + the design scale the rules read.
+        "@keyframes mk-window-in{",
+        "@keyframes hk-badge-dot-pulse{",
+        "--space-16:1rem",
+        "--text-2xl:1.5rem",
+    ] {
+        assert!(
+            card_css.contains(required),
+            "{}: the restart-page card slice lacks `{required}` — regenerate the \
+             landing-page artifacts (`just gen-pages`)",
+            source.display()
+        );
+    }
+    // An anchor must carry a real declaration: `selector{}` bodies are what a
+    // thinned slice looks like. The floor is on **page-class leaf rules**: a
+    // rule whose body has no nested block, whose selector names a `mk-`/`hk-`
+    // class, and whose body is non-empty (grouping blocks are stepped into so
+    // their inner rules count). The real regenerated slice carries 38.
+    let mut page_rules = 0;
+    let mut cursor = 0;
+    while let Some(offset) = card_css[cursor..].find('{') {
+        let open = cursor + offset;
+        let Some(close) = card_css[open + 1..].find('}') else {
+            break;
+        };
+        let body = &card_css[open + 1..open + 1 + close];
+        if body.contains('{') {
+            // A grouping block (`@media`, `@keyframes`): step into it so its
+            // inner rules are counted in their own right.
+            cursor = open + 1;
+            continue;
+        }
+        // Selector text since the previous rule's closing brace.
+        let sel_start = card_css[..open].rfind('}').map_or(0, |i| i + 1);
+        let selector = card_css[sel_start..open].trim();
+        if selector
+            .split(',')
+            .any(|one| one.trim().starts_with(".mk-") || one.trim().starts_with(".hk-"))
+            && !body.trim().is_empty()
+        {
+            page_rules += 1;
+        }
+        cursor = open + 1 + close + 1;
+    }
+    // Floor 30 against a real count of 38 page-class leaf rules; identity is
+    // the anchor list above (padding cannot fabricate `.mk-page{` etc. without
+    // shipping the door's actual rules).
+    assert!(
+        page_rules >= 30,
+        "{}: the restart-page card slice carries only {page_rules} rules for the \
+         page's own classes — a real slice has the door's 38 (regenerate with \
+         `just gen-pages`)",
+        source.display(),
+    );
+    let bytes = card_css.as_bytes();
+    let mut at = 0;
+    let mut declarations = 0;
+    while let Some(offset) = card_css[at..].find("--color-") {
+        let idx = at + offset;
+        if idx < 4 || &bytes[idx - 4..idx] != b"var(" {
+            declarations += 1;
+        }
+        at = idx + "--color-".len();
+    }
+    assert_eq!(
+        declarations,
+        0,
+        "{}: the card slice must not declare colour tokens — the scheme snapshot \
+         paints them (`just gen-pages` regenerates a clean slice)",
+        source.display()
+    );
+}
+
+/// Every required (`var(--x)` — no inline fallback) custom property the card
+/// slice reads must be supplied where the page expects it to come from:
+///
+/// * a **colour** token (`--color-*` or the snapshot's `--hi-color-*` alias
+///   family) is painted by the theme snapshot; a slice may also declare one
+///   deliberately (an override), which this check accepts — the extractor
+///   never produces such a declaration (`scripts/css-rules.mjs` leaves colour
+///   declarations out of the slice), so today this arm is latent. A bare
+///   lookup naming a colour needs BOTH scheme maps to paint it: a key present
+///   in only one map would silently leave that scheme unpainted (and
+///   `tokens_css` does not warn — it just emits what the map has). The
+///   `--color-*` declaration ban lives in `assert_card_slice_shape`.
+/// * anything else must be declared by the slice itself (its `:root` scale or
+///   a component-local hook such as `--hk-badge-text`).
+///
+/// This runs against whatever snapshot the build actually embeds — including
+/// the committed copy a node-less build reads — so a hand-trimmed artifact
+/// cannot ship a page whose spacing or colours fall out.
+fn assert_custom_properties_resolve(css: &str, tokens: &serde_json::Value, source: &Path) {
+    let mut snapshot: Vec<(String, String)> = Vec::new();
+    for scheme in ["dark", "light"] {
+        let map = tokens
+            .get(scheme)
+            .and_then(|v| v.as_object())
+            .unwrap_or_else(|| panic!("{} lacks `{}` token map", source.display(), scheme));
+        for name in map.keys() {
+            snapshot.push((name.clone(), scheme.to_string()));
+        }
+    }
+
+    let is_name_byte = |b: u8| b.is_ascii_alphanumeric() || b == b'-' || b == b'_';
+    let bytes = css.as_bytes();
+
+    // Declaration sites inside the slice (`:root{--x:…}` and component-local
+    // `--x:…` alike): a custom property name immediately followed by a colon.
+    let mut declared: Vec<String> = Vec::new();
+    let mut declared_at = 0;
+    while let Some(offset) = css[declared_at..].find("--") {
+        let start = declared_at + offset;
+        let mut end = start + 2;
+        while end < bytes.len() && is_name_byte(bytes[end]) {
+            end += 1;
+        }
+        if end > start + 2 && css[end..].starts_with(':') {
+            declared.push(css[start..end].to_string());
+        }
+        declared_at = end.max(start + 2);
+    }
+
+    let mut missing: Vec<String> = Vec::new();
+    let mut unpaired: Vec<String> = Vec::new();
+    let mut cursor = 0;
+    while let Some(offset) = css[cursor..].find("var(") {
+        let after_open = cursor + offset + 4;
+        cursor = after_open;
+        let rest = css[after_open..].trim_start();
+        let Some(rest) = rest.strip_prefix("--") else {
+            continue;
+        };
+        let end = rest
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+            .unwrap_or(rest.len());
+        // `var(--x, …)` carries its own fallback; only bare lookups are required.
+        if !rest[end..].trim_start().starts_with(')') {
+            continue;
+        }
+        let name = format!("--{}", &rest[..end]);
+        if missing.contains(&name) || unpaired.contains(&name) {
+            continue;
+        }
+        let is_colour = name.starts_with("--color-") || name.starts_with("--hi-color-");
+        // A slice-declared colour is the author overriding the snapshot on
+        // purpose — allowed for BOTH families (the snapshot's `--hi-color-*`
+        // are pure aliases of `--color-*`, so a future slice may legitimately
+        // reference one), and `assert_card_slice_shape` separately forbids the
+        // `--color-*` family so an override can never arrive by accident. A
+        // NON-colour name must be declared by the slice; the snapshot paints
+        // only colours.
+        let snapshot_painted = is_colour && {
+            let schemes: Vec<&str> = snapshot
+                .iter()
+                .filter(|(token, _)| *token == name)
+                .map(|(_, scheme)| scheme.as_str())
+                .collect();
+            schemes.len() == 2
+        };
+        if !snapshot_painted && !declared.contains(&name) {
+            if is_colour {
+                unpaired.push(name);
+            } else {
+                missing.push(name);
+            }
+        }
+    }
+    if !missing.is_empty() || !unpaired.is_empty() {
+        panic!(
+            "{}: the restart-page card reads custom properties nothing supplies \
+             (no declaration in the slice: {:?}; colour tokens not painted by \
+             both schemes and not declared in the slice: {:?})",
+            source.display(),
+            missing,
+            unpaired
+        );
+    }
 }
 
 /// Escape a string into a Rust string literal body.

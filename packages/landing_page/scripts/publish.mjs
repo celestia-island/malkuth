@@ -7,7 +7,8 @@
 //   fallback.html       SSR-prerendered page whose per-request values are
 //                       {{MALKUTH_*}} markers (src/info_page.rs substitutes)
 //   hikari-tokens.json  the exact CSS custom-property maps the SPA applies,
-//                       plus the compiled spinner rules the 503 page reuses
+//                       plus the compiled spinner rules and page-card rules
+//                       the 503 page reuses
 //   build-stamp.json    the commit marker (absent => build.rs refuses to embed)
 import { createHash } from 'node:crypto'
 import {
@@ -23,7 +24,12 @@ import {
 import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { extractSpinnerCss, rootBlock, stripComments } from './css-rules.mjs'
+import {
+  extractRestartCss,
+  extractSpinnerCss,
+  rootBlock,
+  stripComments,
+} from './css-rules.mjs'
 
 const app = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const outDir = resolve(app, '../../target/landing_page')
@@ -148,6 +154,7 @@ const tokensCss = [
 // stylesheet; the served page does not need it.
 const fallbackHtml = fallbackShell(body, stripComments(staged.css), tokensCss)
 const spinnerCss = extractSpinnerCss(staged.css)
+const cardCss = extractRestartCss(staged.css, Object.keys(tokens.dark))
 
 const tokenSnapshot = {
   schema: 1,
@@ -157,6 +164,7 @@ const tokenSnapshot = {
   light: tokens.light,
   tokens_css: tokensCss,
   spinner_css: spinnerCss,
+  card_css: cardCss,
 }
 
 mkdirSync(outDir, { recursive: true })
@@ -197,7 +205,7 @@ console.log(
     `published -> ${relative(app, outDir)}`,
     `  index.html          ${String(artifacts['index.html'].bytes).padStart(9)} B  (js ${Buffer.byteLength(staged.js)} + css ${Buffer.byteLength(staged.css)} inlined)`,
     `  fallback.html       ${String(artifacts['fallback.html'].bytes).padStart(9)} B  (ssr body ${Buffer.byteLength(body)} B)`,
-    `  hikari-tokens.json  ${String(artifacts['hikari-tokens.json'].bytes).padStart(9)} B  (spinner css ${Buffer.byteLength(spinnerCss)} B)`,
+    `  hikari-tokens.json  ${String(artifacts['hikari-tokens.json'].bytes).padStart(9)} B  (spinner css ${Buffer.byteLength(spinnerCss)} B, card css ${Buffer.byteLength(cardCss)} B)`,
     `  build-stamp.json    ${String(Buffer.byteLength(JSON.stringify(stamp))).padStart(9)} B  inputs ${stamp.inputs.hash.slice(0, 12)}`,
   ].join('\n'),
 )

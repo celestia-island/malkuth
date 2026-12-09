@@ -145,6 +145,187 @@ export function extractSpinnerCss(css) {
   return parts.join('')
 }
 
+/**
+ * The compiled rules the 503 restart page renders its card with: the page
+ * shell (`mk-page`/`mk-card`/`mk-head`/…), the hikari components it places
+ * inside it (card, logo, badge, button), the motion rules those two carry and
+ * the custom properties they read — verbatim from the stylesheet the door
+ * itself ships. The page is a byte proxy's one self-contained HTTP reply, so
+ * it cannot load assets; slicing the rules out at build time is what keeps its
+ * look identical to the door without hand-copying declarations.
+ *
+ * `colorTokens` is the set of theme custom-property names the scheme snapshot
+ * supplies at render time (`--color-*`); those are the one family this slice
+ * deliberately leaves out, because the snapshot already paints both schemes.
+ */
+const RESTART_CLASSES = [
+  'mk-page',
+  'mk-card',
+  'mk-head',
+  'mk-logo',
+  'mk-title',
+  'mk-tagline',
+  'mk-status',
+  'mk-retry',
+  'mk-countdown',
+  'mk-actions',
+  'mk-footer',
+  'mk-version',
+  'hk-card',
+  'hk-card-body',
+  'hk-logo',
+  'hk-logo-img',
+  'hk-badge',
+  'hk-badge-warning',
+  'hk-btn',
+  'hk-btn-sm',
+  'hk-btn-primary',
+  'hk-btn-label',
+]
+
+/** Motion rules the kept selectors reference by name. */
+const RESTART_KEYFRAMES = ['mk-window-in', 'hk-badge-dot-pulse']
+
+/**
+ * Anything the page cannot render without: a rename upstream must fail the
+ * build here instead of shipping a card that has lost a piece.
+ */
+const RESTART_REQUIRED = [
+  '.mk-page',
+  '.mk-card',
+  '.mk-head',
+  '.mk-title',
+  '.mk-status',
+  '.mk-retry',
+  '.mk-countdown',
+  '.mk-actions',
+  '.mk-footer',
+  '.hk-card',
+  '.hk-card-body',
+  '.hk-badge',
+  '.hk-badge-warning',
+  '.hk-btn',
+  '.hk-btn-primary',
+]
+
+const selectorClasses = (selector) =>
+  [...selector.matchAll(/\.([A-Za-z0-9_-]+)/g)].map((match) => match[1])
+
+export function extractRestartCss(css, colorTokens) {
+  const flat = stripComments(css)
+  const colors = new Set(colorTokens)
+  const allowed = new Set(RESTART_CLASSES)
+  const rules = [...walkRules(flat)]
+
+  // A rule belongs to the page when every class its selectors name is one the
+  // page places; that admits the component's own variants and pseudo states
+  // without admitting a single rule of an unrelated component.
+  const kept = rules.filter((rule) => {
+    const classes = selectorClasses(rule.selector)
+    return classes.length > 0 && classes.every((name) => allowed.has(name))
+  })
+  if (!kept.length) throw new Error('no restart-page rules found in the compiled CSS')
+  const selectors = kept.map((rule) => rule.selector.trim())
+  for (const required of RESTART_REQUIRED) {
+    if (!selectors.some((selector) => selector.split(',').some((one) => one.trim() === required))) {
+      throw new Error(
+        `the compiled CSS has no \`${required}\` rule any more — update RESTART_CLASSES/` +
+          'RESTART_REQUIRED in scripts/css-rules.mjs and the 503 page markup together',
+      )
+    }
+  }
+
+  // Group by enclosing at-rules so `@media` survives as one block instead of
+  // one wrapper per rule. Map preserves the stylesheet's order.
+  const groups = new Map()
+  for (const rule of kept) {
+    const key = rule.atRules.join('&&')
+    if (!groups.has(key)) groups.set(key, { atRules: rule.atRules, rules: [] })
+    groups.get(key).rules.push(`${rule.selector.trim()}{${rule.body.trim()}}`)
+  }
+  let out = ''
+  for (const group of groups.values()) {
+    out += group.atRules.reduceRight(
+      (inner, at) => `${at.trim()}{${inner}}`,
+      group.rules.join(''),
+    )
+  }
+  for (const name of RESTART_KEYFRAMES) {
+    const block = atRuleBlock(flat, `@keyframes ${name}`)
+    if (!block) throw new Error(`no @keyframes ${name} in the compiled CSS`)
+    out += block
+  }
+
+  // Custom properties: the page has no hikari base sheet, so the design scale
+  // the kept rules read has to come along. Only lookups *without* an inline
+  // fallback are required; a name counts as satisfied when a kept rule sets it
+  // on the same element chain (component hooks like `--hk-badge-text`), when
+  // the theme snapshot paints it (colours), or when it resolves out of the
+  // sheet's `:root` scale — transitively, since those values read each other.
+  //
+  // `var(--x, …)` lookups are deliberately NOT resolved here: the fallback is
+  // the component's own default for an override hook, and pulling a value in
+  // would silently freeze that default at build time. The consequence is that
+  // such a name may be declared nowhere and still pass — if a future design
+  // token is only ever read that way, it will fall to the browser default
+  // rather than fail the build, so give load-bearing tokens no fallback.
+  const local = new Set()
+  for (const rule of kept) {
+    for (const decl of rule.body.split(';')) {
+      const colon = decl.indexOf(':')
+      if (colon > 0 && decl.slice(0, colon).trim().startsWith('--')) {
+        local.add(decl.slice(0, colon).trim())
+      }
+    }
+  }
+  const root = new Map()
+  for (const rule of rules) {
+    if (rule.selector.trim() !== ':root') continue
+    for (const decl of rule.body.split(';')) {
+      const colon = decl.indexOf(':')
+      if (colon > 0) root.set(decl.slice(0, colon).trim(), decl.slice(colon + 1).trim())
+    }
+  }
+  const resolveVars = (text) => {
+    const names = []
+    const re = /var\(\s*(--[A-Za-z0-9_-]+)(\s*[,)])/g
+    let match
+    while ((match = re.exec(text))) {
+      // `var(--x)` has no fallback, so the page needs a value; `var(--x, …)`
+      // carries its own.
+      if (match[2].trim() === ')') names.push(match[1])
+    }
+    return names
+  }
+  const scale = new Map()
+  const queue = resolveVars(out)
+  const missing = []
+  while (queue.length) {
+    const name = queue.pop()
+    if (scale.has(name) || colors.has(name) || local.has(name)) continue
+    const value = root.get(name)
+    if (value === undefined) {
+      missing.push(name)
+      continue
+    }
+    scale.set(name, value)
+    queue.push(...resolveVars(value))
+  }
+  if (missing.length) {
+    const unique = [...new Set(missing)].sort()
+    throw new Error(
+      `the restart page needs custom properties the stylesheet cannot supply: ${unique.join(', ')}`,
+    )
+  }
+  // Sorted so the artifact is byte-stable between builds of the same inputs
+  // (custom properties resolve at use time, so declaration order is free).
+  const scaleBlock = `:root{${[...scale.entries()]
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([name, value]) => `${name}:${value}`)
+    .join(';')}}`
+  return scaleBlock + out
+}
+
 /** `:root{...}` for one custom-property map. */
 export function rootBlock(decls) {
   const body = Object.entries(decls)
