@@ -617,6 +617,36 @@ async fn main() {
         tokio::spawn(db_backup::run_forever(cfg));
     }
 
+    // ── Build provenance (loopback, always) ───────────────────
+    // Served by this same process on 127.0.0.1, never on --host: the info
+    // page below may be bound to 0.0.0.0 and doubles as a public front door,
+    // and which commit is running is not for the network. A separate port
+    // rather than a route on the info page, because the info page's bind is
+    // the operator's choice and this one is not offered as one.
+    // The supervised program, for provenance: the first argument after
+    // `--`, and only that one. It is the program malkuth spawns; everything
+    // after it is that program's own argv. An earlier cut kept every argument
+    // that happened to name a file, which listed config files and secrets as
+    // supervised binaries (a forged identity could be planted there) and, if
+    // a large file was passed as an argument, read the whole thing into the
+    // supervisor (review round 3). Not gated on --info-landing: the landing
+    // page is a surface, provenance is a fact, and a pod with no landing
+    // page still knows what it runs.
+    let provenance_programs: Vec<String> = args
+        .command
+        .first()
+        .map(std::string::ToString::to_string)
+        .into_iter()
+        .collect();
+    match malkuth::info_page::bind_provenance(provenance_programs).await {
+        Ok((addr, _task)) => {
+            info!(%addr, "build provenance served on loopback");
+        }
+        Err(e) => {
+            warn!(error = %e, "build provenance not served");
+        }
+    }
+
     // ── Info page HTTP server (optional) ──────────────────────
     if let Some(info_port) = args.info_port {
         let addr: SocketAddr = format!("{}:{}", args.host, info_port)

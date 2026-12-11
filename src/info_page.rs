@@ -1,9 +1,9 @@
 use axum::{
     Router,
-    extract::Request,
+    extract::{Request, State},
     http::{StatusCode, header},
-    response::{Html, IntoResponse, Response},
-    routing::any,
+    response::{Html, IntoResponse, Json, Response},
+    routing::{any, get},
 };
 use hyper::upgrade::OnUpgrade;
 use hyper_util::rt::TokioIo;
@@ -5710,5 +5710,140 @@ mod tests {
         for state in ["ready", "landing", "building"] {
             assert!(state_wants_refresh(state), "{state} should self-retry");
         }
+    }
+}
+
+/// Serve the identity of the binaries this malkuth supervises, as JSON,
+/// on loopback and only loopback.
+///
+/// Private, and this is what keeps it private: making it `pub` would let any
+/// consumer mount it on a non-loopback bind, the one thing the design rules
+/// out. The doctest below is the pin. Two review rounds reported the
+/// "router made pub" mutation as uncaught, because neither a clippy lint nor
+/// a behaviour test can express "this must not compile".
+///
+/// ```compile_fail
+/// let _ = malkuth::info_page::provenance_router;
+/// ```
+///
+/// The identity is the one the supervised binary carries in its own bytes
+/// (`plana_build_info` bakes `<branch>:<hash>` into every family binary at
+/// build time, from the CELESTIA_BUILD_BRANCH / _HASH the build engine
+/// writes). It comes from [`collect_binaries`], the same lookup the landing
+/// page uses: the file is read and scanned when its (mtime, size) differ
+/// from the last scan, and the previous answer is reused otherwise. A deploy
+/// that swaps the watched binary changes both, so the next ask sees it; a
+/// same-size swap that preserves mtime does not, and that is the landing
+/// page's existing trade-off, not a new one. Nothing is derived from
+/// malkuth's own environment: malkuth is one binary shared by every pod on
+/// a host and knows nothing about what it supervises except by looking at it.
+///
+/// Loopback, not a route on the info page: the info page binds to --host,
+/// which in production is 0.0.0.0 and is the public front door. Which
+/// commit is running is operational detail, not for the network.
+fn provenance_router(programs: Vec<String>) -> Router<()> {
+    Router::new()
+        .route("/provenance", get(provenance_handler))
+        .with_state(programs)
+}
+
+/// Serve [`provenance_router`] on `127.0.0.1:0`. The bind is not
+/// configurable: this function takes no address.
+pub async fn bind_provenance(
+    programs: Vec<String>,
+) -> std::io::Result<(std::net::SocketAddr, tokio::task::JoinHandle<()>)> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let app = provenance_router(programs);
+    let task = tokio::spawn(async move {
+        if let Err(e) = axum::serve(listener, app).await {
+            tracing::debug!(error = %e, "provenance server stopped");
+        }
+    });
+    Ok((addr, task))
+}
+
+async fn provenance_handler(State(programs): State<Vec<String>>) -> Json<Vec<BinaryInfo>> {
+    Json(collect_binaries(&programs).await)
+}
+
+#[cfg(test)]
+mod provenance_tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// Provenance is served on loopback and only loopback, and answers
+    /// with the identity of the supervised binary, read from its bytes.
+    #[tokio::test]
+    async fn provenance_is_loopback_and_reads_the_supervised_binary() {
+        // A file that carries a family identity line, standing in for a
+        // supervised binary: plana_build_info bakes `<x.y.z> <branch>:<hash>`
+        // into every family binary, and collect_binaries scans for it.
+        let dir = std::env::temp_dir().join(format!("malkuth-prov-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("fixture dir");
+        let bin = dir.join("supervised-bin");
+        std::fs::write(&bin, b"\x7fELF 0.1.0 feat/x:c350cb4 trailing").expect("fixture");
+
+        let (addr, task) = bind_provenance(vec![bin.to_string_lossy().into_owned()])
+            .await
+            .expect("bind loopback");
+        assert!(
+            addr.ip().is_loopback(),
+            "provenance must never leave loopback: {addr}"
+        );
+
+        let mut stream = tokio::net::TcpStream::connect(addr).await.expect("connect");
+        stream
+            .write_all(b"GET /provenance HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .await
+            .expect("send");
+        let mut raw = Vec::new();
+        stream.read_to_end(&mut raw).await.expect("read");
+        let raw = String::from_utf8_lossy(&raw).into_owned();
+        let (head, body) = raw.split_once("\r\n\r\n").expect("a response");
+        assert!(head.contains("200"), "status: {head}");
+        let infos: Vec<serde_json::Value> = serde_json::from_str(body).expect("json");
+        assert_eq!(infos.len(), 1);
+        assert_eq!(
+            infos[0]["hash"], "feat/x:c350cb4",
+            "the SUPERVISED binary's identity, not malkuth's own"
+        );
+        assert_eq!(infos[0]["name"], "supervised-bin");
+
+        task.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Nothing supervised is an empty list, not an error: a pod that only
+    /// proxies, say, still answers.
+    #[tokio::test]
+    async fn provenance_with_no_programs_is_an_empty_list() {
+        let (addr, task) = bind_provenance(vec![]).await.expect("bind");
+        let mut stream = tokio::net::TcpStream::connect(addr).await.expect("connect");
+        stream
+            .write_all(b"GET /provenance HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .await
+            .expect("send");
+        let mut raw = Vec::new();
+        stream.read_to_end(&mut raw).await.expect("read");
+        let raw = String::from_utf8_lossy(&raw).into_owned();
+        let (head, body) = raw.split_once("\r\n\r\n").expect("a response");
+        // No programs is not an error: a pod that only proxies still answers,
+        // with an empty list and a 200. Reading only the body let a 500 pass
+        // (review round 5, M5).
+        assert!(
+            head.lines().next().unwrap_or_default().contains(" 200"),
+            "an empty program list is 200, not an error: {head}"
+        );
+        assert_eq!(body.trim(), "[]");
+        task.abort();
+    }
+
+    /// bind_provenance takes no address: the only way to serve provenance
+    /// is loopback. Pinned by the signature.
+    #[test]
+    fn provenance_bind_takes_no_address() {
+        let takes_only_programs: fn(Vec<String>) -> _ = bind_provenance;
+        let _ = takes_only_programs;
     }
 }
