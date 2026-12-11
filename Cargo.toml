@@ -56,6 +56,15 @@ mcp = ["dep:rmcp", "schema", "worker", "dep:reqwest", "dep:rustls", "tokio/io-st
 name = "malkuth"
 required-features = ["cli"]
 
+# Runs the real binary; without `cli` there is no binary to run. Gating in
+# the test file does not work: an integration test is its own crate and does
+# not see the library's features, so `#![cfg(feature = "cli")]` there is
+# always false and a default `cargo test` would still try to spawn a binary
+# that was never built.
+[[test]]
+name = "provenance_wiring"
+required-features = ["cli"]
+
 [dependencies]
 serde = { version = "^1", features = ["derive"] }
 serde_json = "^1"

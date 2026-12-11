@@ -8,7 +8,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 #[cfg(unix)]
 use std::os::unix::process::CommandExt as _;
 use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 fn malkuth_binary() -> std::path::PathBuf {
     std::path::PathBuf::from(env!("CARGO_BIN_EXE_malkuth"))
@@ -35,73 +35,108 @@ fn supervised_fixture(dir: &std::path::Path) -> std::path::PathBuf {
     path
 }
 
-/// Read stderr lines until one contains `needle`, and return that line.
-fn wait_for_line(reader: &mut BufReader<impl Read>, needle: &str, timeout: Duration) -> String {
-    let deadline = Instant::now() + timeout;
-    let mut line = String::new();
-    loop {
-        assert!(
-            Instant::now() < deadline,
-            "timed out waiting for {needle:?} on stdout"
-        );
-        line.clear();
-        let n = reader.read_line(&mut line).expect("read stdout");
-        assert!(n > 0, "malkuth exited before logging {needle:?}");
-        if line.contains(needle) {
-            return line.trim().to_owned();
-        }
+/// A running supervisor and its process group, killed on drop even if the
+/// test panics. The supervised program is malkuth's child; killing only
+/// malkuth leaves it holding the pipe, so the whole group goes.
+struct Supervisor(Child);
+
+impl Supervisor {
+    fn spawn(
+        fixture: &std::path::Path,
+        extra_args: &[std::path::PathBuf],
+    ) -> (Self, BufReader<std::process::ChildStdout>) {
+        let mut command = Command::new(malkuth_binary());
+        command
+            .arg("--host")
+            .arg("127.0.0.1")
+            // provenance depends on neither --proxy nor --info-port: only --
+            // and the program.
+            .arg("--")
+            .arg(fixture)
+            .args(extra_args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            // malkuth defaults RUST_LOG to info, so the address line is on
+            // stdout; set it anyway so a changed default cannot hang this.
+            .env("RUST_LOG", "info");
+        #[cfg(unix)]
+        command.process_group(0);
+        let mut child = command.spawn().expect("spawn malkuth");
+        let stdout = child.stdout.take().expect("stdout piped");
+        (Self(child), BufReader::new(stdout))
     }
 }
 
-/// Tear down the whole process group: malkuth, and the program it supervises
-/// as malkuth's own child. Killing only malkuth leaves that grandchild alive,
-/// and `wait` then blocks on a pipe the grandchild still holds.
-fn teardown(child: &mut Child) {
-    #[cfg(unix)]
-    {
-        let pgid = child.id() as i32;
-        unsafe {
-            libc::kill(-pgid, libc::SIGKILL);
+impl Drop for Supervisor {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        {
+            let pgid = self.0.id() as i32;
+            unsafe {
+                libc::kill(-pgid, libc::SIGKILL);
+            }
         }
-        let _ = child.wait();
+        #[cfg(not(unix))]
+        let _ = self.0.kill();
+        let _ = self.0.wait();
     }
-    #[cfg(not(unix))]
-    {
-        let _ = child.kill();
-        let _ = child.wait();
-    }
+}
+
+/// Read lines until one contains `needle`, or panic after `timeout`.
+///
+/// `read_line` blocks, so the deadline is enforced by reading on a helper
+/// thread and receiving with a timeout; an earlier cut checked the clock
+/// after the read, which never fired when the line never came.
+fn wait_for_line(
+    reader: BufReader<std::process::ChildStdout>,
+    needle: &'static str,
+    timeout: Duration,
+) -> String {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut reader = reader;
+        let mut line = String::new();
+        loop {
+            line.clear();
+            match reader.read_line(&mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {
+                    if line.contains(needle) {
+                        let _ = tx.send(line.trim().to_owned());
+                        break;
+                    }
+                }
+            }
+        }
+    });
+    rx.recv_timeout(timeout)
+        .unwrap_or_else(|e| panic!("no {needle:?} line on stdout within {timeout:?}: {e}"))
 }
 
 #[test]
-#[allow(clippy::zombie_processes)] // teardown kills the group; best effort
+#[allow(clippy::zombie_processes)] // the guard kills the group on drop
 fn the_supervisor_serves_the_supervised_binarys_identity_on_loopback() {
     let dir = std::env::temp_dir().join(format!("malkuth-prov-it-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("fixture dir");
     let fixture = supervised_fixture(&dir);
 
-    let mut command = Command::new(malkuth_binary());
-    command
-        .arg("--host")
-        .arg("127.0.0.1")
-        // provenance depends on neither --proxy nor --info-port: only -- and
-        // the program.
-        .arg("--")
-        .arg(&fixture)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    command.env("RUST_LOG", "info");
-    #[cfg(unix)]
-    command.process_group(0);
-    let mut child = command.spawn().expect("spawn malkuth");
+    // A config file passed as the program's own argument. It carries a
+    // family identity line too, on purpose: an earlier cut listed every
+    // argument that named a file, so this file would have been reported as
+    // a supervised binary, and a forged identity could be planted that way.
+    // Only the program after `--` is supervised; its argv is its own.
+    let decoy_config = dir.join("app.toml");
+    std::fs::write(
+        &decoy_config,
+        "# 9.9.9 evil/main:deadbeef\nkey = \"value\"\n",
+    )
+    .expect("write decoy config");
 
-    // tracing's default writer is stdout; the line that names the bound
-    // address is there, and without RUST_LOG=info it is filtered out.
-    let stdout = child.stdout.take().expect("stdout piped");
-    let mut reader = BufReader::new(stdout);
+    let (_guard, stdout) = Supervisor::spawn(&fixture, std::slice::from_ref(&decoy_config));
 
     // The one log line the binary promises: the loopback address it bound.
     let line = wait_for_line(
-        &mut reader,
+        stdout,
         "build provenance served on loopback",
         Duration::from_secs(20),
     );
@@ -124,13 +159,20 @@ fn the_supervisor_serves_the_supervised_binarys_identity_on_loopback() {
     stream.read_to_string(&mut raw).expect("read");
     let (_, body) = raw.split_once("\r\n\r\n").expect("a response");
     let infos: Vec<serde_json::Value> = serde_json::from_str(body).expect("json");
-    assert_eq!(infos.len(), 1, "exactly the one supervised program: {body}");
+    assert_eq!(
+        infos.len(),
+        1,
+        "exactly the one supervised program; the config file passed as an argument is not one: {body}"
+    );
     assert_eq!(
         infos[0]["hash"], "feat/prov:c350cb4",
         "the SUPERVISED binary's identity, read from its bytes"
     );
     assert_eq!(infos[0]["name"], "supervised-svc");
+    assert!(
+        !body.contains("deadbeef"),
+        "a forged identity in an argument file must never be reported: {body}"
+    );
 
-    teardown(&mut child);
     let _ = std::fs::remove_dir_all(&dir);
 }

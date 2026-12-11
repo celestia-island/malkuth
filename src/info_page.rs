@@ -352,7 +352,7 @@ fn base32_encode(bytes: &[u8]) -> String {
 /// (mtime+size memo per program) and honest across deploys: the watched
 /// binary can be swapped under a running malkuth, so every landing-page
 /// render states the identity of the file that is there NOW.
-pub(crate) async fn collect_binaries(programs: &[String]) -> Vec<BinaryInfo> {
+async fn collect_binaries(programs: &[String]) -> Vec<BinaryInfo> {
     if programs.is_empty() {
         return vec![];
     }
@@ -5713,18 +5713,20 @@ mod tests {
     }
 }
 
-// Serve the identity of the binaries this malkuth supervises, as JSON,
+/// Serve the identity of the binaries this malkuth supervises, as JSON,
 /// on loopback and only loopback.
 ///
 /// The identity is the one the supervised binary carries in its own bytes
 /// (`plana_build_info` bakes `<branch>:<hash>` into every family binary at
 /// build time, from the CELESTIA_BUILD_BRANCH / _HASH the build engine
-/// writes). It is read per request by scanning the file that is there now,
-/// the same way the landing page does it, so a deploy that swaps the watched
-/// binary is reflected on the next ask. Nothing is cached here and nothing
-/// is derived from malkuth's own environment: malkuth is one binary shared
-/// by every pod on a host and knows nothing about what it supervises except
-/// by looking at it.
+/// writes). It comes from [`collect_binaries`], the same lookup the landing
+/// page uses: the file is read and scanned when its (mtime, size) differ
+/// from the last scan, and the previous answer is reused otherwise. A deploy
+/// that swaps the watched binary changes both, so the next ask sees it; a
+/// same-size swap that preserves mtime does not, and that is the landing
+/// page's existing trade-off, not a new one. Nothing is derived from
+/// malkuth's own environment: malkuth is one binary shared by every pod on
+/// a host and knows nothing about what it supervises except by looking at it.
 ///
 /// Loopback, not a route on the info page: the info page binds to --host,
 /// which in production is 0.0.0.0 and is the public front door. Which
