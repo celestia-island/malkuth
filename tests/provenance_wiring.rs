@@ -146,6 +146,15 @@ fn the_supervisor_serves_the_supervised_binarys_identity_on_loopback() {
         "# 9.9.9 evil/main:deadbeef\nkey = \"value\"\n",
     )
     .expect("write decoy config");
+    // Executable on purpose too: one candidate mutation lists every argument
+    // that is a file, another every argument carrying the execute bit. This
+    // file has both, so either rule reports it (review round 5, M2).
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&decoy_config, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod decoy");
+    }
 
     let (_guard, stdout) = Supervisor::spawn(&fixture, std::slice::from_ref(&decoy_config));
 
@@ -176,6 +185,24 @@ fn the_supervisor_serves_the_supervised_binarys_identity_on_loopback() {
         addr.starts_with("127.0.0.1:"),
         "provenance must bind loopback, got {addr}"
     );
+    // And prove it, rather than trusting the line the binary printed about
+    // itself. 127.0.0.0/8 is all loopback on Linux, so a server bound to
+    // 0.0.0.0 answers on 127.0.0.2 while one bound to 127.0.0.1 does not.
+    // A mutation that binds --host and prints a comforting log line passed
+    // every gate before this (review round 5, M4).
+    #[cfg(target_os = "linux")]
+    {
+        let port: u16 = addr
+            .rsplit(':')
+            .next()
+            .expect("a port")
+            .parse()
+            .expect("port");
+        assert!(
+            std::net::TcpStream::connect(("127.0.0.2", port)).is_err(),
+            "provenance answered on another loopback address, so it is not bound to 127.0.0.1"
+        );
+    }
 
     // Ask it, over plain TCP (reqwest is behind other features).
     let mut stream = std::net::TcpStream::connect(addr).expect("connect to provenance");
@@ -184,7 +211,14 @@ fn the_supervisor_serves_the_supervised_binarys_identity_on_loopback() {
         .expect("send");
     let mut raw = String::new();
     stream.read_to_string(&mut raw).expect("read");
-    let (_, body) = raw.split_once("\r\n\r\n").expect("a response");
+    let (head, body) = raw.split_once("\r\n\r\n").expect("a response");
+    // The status matters: a handler that errors on an empty program list still
+    // sends a body shaped like the happy case, and an earlier cut read only
+    // the body (review round 5, M5).
+    assert!(
+        head.lines().next().unwrap_or_default().contains(" 200"),
+        "provenance must answer 200: {head}"
+    );
     let infos: Vec<serde_json::Value> = serde_json::from_str(body).expect("json");
     assert_eq!(
         infos.len(),

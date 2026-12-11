@@ -5827,7 +5827,14 @@ mod provenance_tests {
         let mut raw = Vec::new();
         stream.read_to_end(&mut raw).await.expect("read");
         let raw = String::from_utf8_lossy(&raw).into_owned();
-        let (_, body) = raw.split_once("\r\n\r\n").expect("a response");
+        let (head, body) = raw.split_once("\r\n\r\n").expect("a response");
+        // No programs is not an error: a pod that only proxies still answers,
+        // with an empty list and a 200. Reading only the body let a 500 pass
+        // (review round 5, M5).
+        assert!(
+            head.lines().next().unwrap_or_default().contains(" 200"),
+            "an empty program list is 200, not an error: {head}"
+        );
         assert_eq!(body.trim(), "[]");
         task.abort();
     }
