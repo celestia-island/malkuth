@@ -617,6 +617,21 @@ async fn main() {
         tokio::spawn(db_backup::run_forever(cfg));
     }
 
+    // ── Build provenance (loopback, always) ───────────────────
+    // Served by this same process on 127.0.0.1, never on --host: the info
+    // page below may be bound to 0.0.0.0 and doubles as a public front door,
+    // and which commit is running is not for the network. A separate port
+    // rather than a route on the info page, because the info page's bind is
+    // the operator's choice and this one is not offered as one.
+    match malkuth::probes::bind_provenance().await {
+        Ok((addr, _task)) => {
+            info!(%addr, "build provenance served on loopback");
+        }
+        Err(e) => {
+            warn!(error = %e, "build provenance not served");
+        }
+    }
+
     // ── Info page HTTP server (optional) ──────────────────────
     if let Some(info_port) = args.info_port {
         let addr: SocketAddr = format!("{}:{}", args.host, info_port)
