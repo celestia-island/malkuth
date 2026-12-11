@@ -55,6 +55,7 @@ pub mod leader;
 pub mod pg_lock;
 #[cfg(feature = "probes")]
 pub mod probes;
+pub mod provenance;
 #[cfg(feature = "replica")]
 pub mod registry;
 #[cfg(feature = "signals")]

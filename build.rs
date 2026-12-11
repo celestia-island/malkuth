@@ -55,6 +55,7 @@ const FALLBACK_MARKERS: &[&str] = &[
 ];
 
 fn main() {
+    bake_provenance();
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
     let landing = Path::new("packages/landing_page");
     let dist = Path::new("target/landing_page");
@@ -641,4 +642,35 @@ fn youngest_mtime(dir: &Path) -> Option<std::time::SystemTime> {
         }
     }
     newest
+}
+
+// ── Build provenance ──────────────────────────────────────────────
+// Bake the branch and commit into the binary so a process can say what it
+// is even when the build environment is silent. `celestia_build.py` also
+// writes these into the environment; the runtime prefers that (see
+// src/provenance.rs). Git is the only source here, and a tree with no git
+// (a source export) bakes nothing rather than a guess.
+fn bake_provenance() {
+    println!("cargo:rerun-if-changed=.git/HEAD");
+    let git = |args: &[&str]| -> Option<String> {
+        std::process::Command::new("git")
+            .args(args)
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+            .filter(|s| !s.is_empty())
+    };
+    if let Some(commit) = git(&["rev-parse", "HEAD"]) {
+        println!("cargo:rustc-env=CELESTIA_BUILD_COMMIT={commit}");
+    }
+    if let Some(branch) = git(&["rev-parse", "--abbrev-ref", "HEAD"]) {
+        println!("cargo:rustc-env=CELESTIA_BUILD_BRANCH={branch}");
+    }
+    if let Some(dirty) = git(&["status", "--porcelain"]) {
+        println!(
+            "cargo:rustc-env=CELESTIA_BUILD_DIRTY={}",
+            if dirty.is_empty() { "0" } else { "1" }
+        );
+    }
 }
