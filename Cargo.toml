@@ -45,7 +45,7 @@ leader-follower = ["lease"]
 schema = ["dep:schemars"]
 
 # ── CLI binary ─────────────────────────────────────────────────
-cli = ["worker", "probes", "dep:clap", "dep:notify", "dep:tracing-subscriber", "dep:jiff", "dep:toml", "dep:axum", "dep:reqwest", "dep:rustls", "dep:hyper", "dep:hyper-util", "dep:plana-error-landing"]
+cli = ["worker", "dep:clap", "dep:notify", "dep:tracing-subscriber", "dep:jiff", "dep:toml", "dep:axum", "dep:reqwest", "dep:rustls", "dep:hyper", "dep:hyper-util", "dep:plana-error-landing"]
 
 # ── MCP server ─────────────────────────────────────────────────
 # Standalone MCP (Model Context Protocol) server exposing supervision + probe

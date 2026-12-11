@@ -623,15 +623,20 @@ async fn main() {
     // and which commit is running is not for the network. A separate port
     // rather than a route on the info page, because the info page's bind is
     // the operator's choice and this one is not offered as one.
-    // The supervised programs, for provenance: every --command argument
-    // that names a file. Not gated on --info-landing: the landing page is
-    // a surface, provenance is a fact, and a pod with no landing page still
-    // knows what it runs.
+    // The supervised program, for provenance: the first argument after
+    // `--`, and only that one. It is the program malkuth spawns; everything
+    // after it is that program's own argv. An earlier cut kept every argument
+    // that happened to name a file, which listed config files and secrets as
+    // supervised binaries (a forged identity could be planted there) and, if
+    // a large file was passed as an argument, read the whole thing into the
+    // supervisor (review round 3). Not gated on --info-landing: the landing
+    // page is a surface, provenance is a fact, and a pod with no landing
+    // page still knows what it runs.
     let provenance_programs: Vec<String> = args
         .command
-        .iter()
-        .filter(|s| std::path::Path::new(s).is_file())
-        .cloned()
+        .first()
+        .map(std::string::ToString::to_string)
+        .into_iter()
         .collect();
     match malkuth::info_page::bind_provenance(provenance_programs).await {
         Ok((addr, _task)) => {
