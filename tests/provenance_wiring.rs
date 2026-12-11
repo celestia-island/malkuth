@@ -47,8 +47,12 @@ impl Supervisor {
     ) -> (Self, BufReader<std::process::ChildStdout>) {
         let mut command = Command::new(malkuth_binary());
         command
+            // --host 0.0.0.0 on purpose: provenance must bind loopback even when
+            // the supervisor's own host is not loopback. With 127.0.0.1 here
+            // a bind to --host would be indistinguishable from a bind to
+            // 127.0.0.1, and that mutation survived review round 4.
             .arg("--host")
-            .arg("127.0.0.1")
+            .arg("0.0.0.0")
             // provenance depends on neither --proxy nor --info-port: only --
             // and the program.
             .arg("--")
