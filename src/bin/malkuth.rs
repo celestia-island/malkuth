@@ -623,7 +623,17 @@ async fn main() {
     // and which commit is running is not for the network. A separate port
     // rather than a route on the info page, because the info page's bind is
     // the operator's choice and this one is not offered as one.
-    match malkuth::probes::bind_provenance().await {
+    // The supervised programs, for provenance: every --command argument
+    // that names a file. Not gated on --info-landing: the landing page is
+    // a surface, provenance is a fact, and a pod with no landing page still
+    // knows what it runs.
+    let provenance_programs: Vec<String> = args
+        .command
+        .iter()
+        .filter(|s| std::path::Path::new(s).is_file())
+        .cloned()
+        .collect();
+    match malkuth::info_page::bind_provenance(provenance_programs).await {
         Ok((addr, _task)) => {
             info!(%addr, "build provenance served on loopback");
         }
