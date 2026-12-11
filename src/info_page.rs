@@ -5716,6 +5716,16 @@ mod tests {
 /// Serve the identity of the binaries this malkuth supervises, as JSON,
 /// on loopback and only loopback.
 ///
+/// Private, and this is what keeps it private: making it `pub` would let any
+/// consumer mount it on a non-loopback bind, the one thing the design rules
+/// out. The doctest below is the pin. Two review rounds reported the
+/// "router made pub" mutation as uncaught, because neither a clippy lint nor
+/// a behaviour test can express "this must not compile".
+///
+/// ```compile_fail
+/// let _ = malkuth::info_page::provenance_router;
+/// ```
+///
 /// The identity is the one the supervised binary carries in its own bytes
 /// (`plana_build_info` bakes `<branch>:<hash>` into every family binary at
 /// build time, from the CELESTIA_BUILD_BRANCH / _HASH the build engine

@@ -8,7 +8,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 #[cfg(unix)]
 use std::os::unix::process::CommandExt as _;
 use std::process::{Child, Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 fn malkuth_binary() -> std::path::PathBuf {
     std::path::PathBuf::from(env!("CARGO_BIN_EXE_malkuth"))
@@ -22,9 +22,13 @@ fn supervised_fixture(dir: &std::path::Path) -> std::path::PathBuf {
     // The identity must be in the file's bytes: plana_build_info bakes it
     // into .rodata and the scanner reads raw bytes, so a literal line is a
     // faithful stand-in.
+    // The script touches a marker before sleeping, so the test can tell
+    // "malkuth spawned it" from "malkuth tried and the shebang was bad".
+    // An earlier cut only asked /provenance, which answers even when the
+    // pod never came up (review round 5, S2-2).
     std::fs::write(
         &path,
-        "#!/bin/sh\n# 0.1.0 feat/prov:c350cb4\nexec sleep 600\n",
+        "#!/bin/sh\n# 0.1.0 feat/prov:c350cb4\ntouch \"$(dirname \"$0\")/started\"\nexec sleep 600\n",
     )
     .expect("write fixture");
     #[cfg(unix)]
@@ -36,8 +40,9 @@ fn supervised_fixture(dir: &std::path::Path) -> std::path::PathBuf {
 }
 
 /// A running supervisor and its process group, killed on drop even if the
-/// test panics. The supervised program is malkuth's child; killing only
-/// malkuth leaves it holding the pipe, so the whole group goes.
+/// test panics. The supervised program is malkuth's child and does not die
+/// with it; killing only malkuth leaves that program running, so the whole
+/// group goes.
 struct Supervisor(Child);
 
 impl Supervisor {
@@ -62,7 +67,13 @@ impl Supervisor {
             .stderr(Stdio::null())
             // malkuth defaults RUST_LOG to info, so the address line is on
             // stdout; set it anyway so a changed default cannot hang this.
-            .env("RUST_LOG", "info");
+            .env("RUST_LOG", "info")
+            // And NO_COLOR: tracing paints `addr` and `=` separately when the
+            // stream is a tty or NO_COLOR is unset, so the line reads
+            // `\x1b[3maddr\x1b[0m\x1b[2m=\x1b[0m127.0.0.1:...` and a
+            // plain `split("addr=")` never matches. The test passed only
+            // because this host happened to export NO_COLOR (review round 5).
+            .env("NO_COLOR", "1");
         #[cfg(unix)]
         command.process_group(0);
         let mut child = command.spawn().expect("spawn malkuth");
@@ -138,6 +149,18 @@ fn the_supervisor_serves_the_supervised_binarys_identity_on_loopback() {
 
     let (_guard, stdout) = Supervisor::spawn(&fixture, std::slice::from_ref(&decoy_config));
 
+    // The pod must actually be running: /provenance answers even when the
+    // supervised program never started, so the marker is what proves it.
+    let marker = dir.join("started");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !marker.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "malkuth never spawned the supervised program (no marker file)"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
     // The one log line the binary promises: the loopback address it bound.
     let line = wait_for_line(
         stdout,
@@ -173,8 +196,11 @@ fn the_supervisor_serves_the_supervised_binarys_identity_on_loopback() {
         "the SUPERVISED binary's identity, read from its bytes"
     );
     assert_eq!(infos[0]["name"], "supervised-svc");
+    // The hash is shortened to seven characters, so the forged identity
+    // would appear as `evil/main:deadbee`; an earlier cut looked for the
+    // full `deadbeef` and could never match.
     assert!(
-        !body.contains("deadbeef"),
+        !body.contains("deadbee") && !body.contains("evil/main"),
         "a forged identity in an argument file must never be reported: {body}"
     );
 

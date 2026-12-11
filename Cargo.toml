@@ -56,11 +56,12 @@ mcp = ["dep:rmcp", "schema", "worker", "dep:reqwest", "dep:rustls", "tokio/io-st
 name = "malkuth"
 required-features = ["cli"]
 
-# Runs the real binary; without `cli` there is no binary to run. Gating in
-# the test file does not work: an integration test is its own crate and does
-# not see the library's features, so `#![cfg(feature = "cli")]` there is
-# always false and a default `cargo test` would still try to spawn a binary
-# that was never built.
+# Runs the real binary, which only exists under `cli`. required-features
+# makes cargo skip this target without it, the same way the bin above is
+# skipped; without it a default `cargo test` tries to spawn a binary that
+# was never built and fails. (A `#![cfg(feature = "cli")]` in the test file
+# would also work, as tests/mcp_smoke.rs does; this is the same gate in the
+# manifest, next to the bin's.)
 [[test]]
 name = "provenance_wiring"
 required-features = ["cli"]
