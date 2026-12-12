@@ -2,7 +2,7 @@
 
 <h1 align="center">Malkuth</h1>
 
-<p align="center"><strong>Composable service-supervision toolkit for Rust</strong></p>
+<p align="center"><strong>Graceful shutdown and health probes</strong></p>
 
 <div align="center">
 
@@ -139,7 +139,7 @@ On Windows the daemon runs under the Service Control Manager, and the CLI
 mirrors the systemd operations:
 
 ```powershell
-malkuth service install --config C:\celestia\malkuth.toml --name malkuth
+malkuth service install --config "$env:ProgramData\malkuth\malkuth.toml" --name malkuth
 malkuth service start|stop|restart|status|uninstall --name malkuth
 ```
 
@@ -296,21 +296,19 @@ Wire it into an MCP client:
 The `mcp` feature implies `worker` + `schema`; it adds `rmcp` and a `reqwest`
 client for the probe tool.
 
-## License
-
-SySL-1.0 (Synthetic Source License). See [LICENSE](./LICENSE) or the [SySL website](https://sysl.celestia.world).
-
-## MCP Server Deployment
+## Deployment
 
 For production MCP deployments, use an **auto-restart wrapper** to keep the server alive across updates without interrupting the client session.
 
 ### Recommended launcher
 
+```bash
 #!/bin/bash
 while true; do
   /path/to/malkuth mcp
   sleep 0.2
 done
+```
 
 ### How it works
 
@@ -318,3 +316,7 @@ done
 2. If the process exits, it restarts within 0.2 seconds.
 3. To update: `kill $(pgrep -f "malkuth mcp" | head -1)`
 4. malkuth can also supervise other MCP tools — use it as a watcher for the entire MCP toolchain.
+
+## License
+
+SySL-1.0 (Synthetic Source License). See [LICENSE](./LICENSE) or the [SySL website](https://sysl.celestia.world).
