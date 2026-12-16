@@ -3275,7 +3275,7 @@ mod tests {
             "sentinel landing page: pnpm was unavailable at build time, so build.rs embedded the \
              sentinel ({b}B) instead of the SPA shell — the shell assertions below would be vacuous. \
              Build the page first (`cd packages/landing_page && pnpm install --frozen-lockfile && \
-             node scripts/build.mjs`), then rebuild this target dir; a lane that legitimately runs \
+             node scripts/build.ts`), then rebuild this target dir; a lane that legitimately runs \
              without pnpm must use a target dir built WITH it.",
             b = LANDING_PAGE_HTML.len()
         )

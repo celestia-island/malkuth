@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// publish.mjs — the ONLY writer of the artifact directory that build.rs
+// publish.ts — the ONLY writer of the artifact directory that build.rs
 // embeds (`target/landing_page/`).
 //
 // Runs after both vite passes exited 0. Writes:
@@ -29,20 +29,25 @@ import {
   extractSpinnerCss,
   rootBlock,
   stripComments,
-} from './css-rules.mjs'
+} from './css-rules.ts'
 
 const app = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const outDir = resolve(app, '../../target/landing_page')
 const stageSpa = resolve(outDir, '.stage/spa')
 const stageSsr = resolve(outDir, '.stage/ssr/prerender.mjs')
 
-const sha256 = (buf) => createHash('sha256').update(buf).digest('hex')
+/** One published artifact's size and content hash, recorded in the stamp. */
+interface Artifact { bytes: number; sha256: string }
+
+const sha256 = (buf: string | Buffer): string => createHash('sha256').update(buf).digest('hex')
 
 /** Escape a JS/CSS payload being inlined into an HTML element. */
-const escapeForScript = (js) => js.replace(/<\/script/gi, '<\\/script')
-const escapeForStyle = (css) => css.replace(/<\/style/gi, '<\\/style')
+const escapeForScript = (js: string): string => js.replace(/<\/script/gi, '<\\/script')
+const escapeForStyle = (css: string): string => css.replace(/<\/style/gi, '<\\/style')
 
-function readStagedSpa() {
+interface StagedSpa { html: string; js: string; css: string; jsName: string; cssName: string }
+
+function readStagedSpa(): StagedSpa {
   const htmlPath = join(stageSpa, 'index.html')
   if (!existsSync(htmlPath)) throw new Error(`publish: missing ${htmlPath}`)
   const assetsDir = join(stageSpa, 'assets')
@@ -60,7 +65,7 @@ function readStagedSpa() {
   }
 }
 
-function inlineSpa({ html, js, css }) {
+function inlineSpa({ html, js, css }: Omit<StagedSpa, 'jsName' | 'cssName'>): string {
   let out = html
   out = out.replace(
     /<script\b[^>]*\bsrc="[^"]+"[^>]*>\s*<\/script>/gi,
@@ -79,7 +84,7 @@ function inlineSpa({ html, js, css }) {
  * file is served for all 11 locales, and src/info_page.rs substitutes the
  * per-request strings (it already owns the catalogue in i18n/all.json).
  */
-function fallbackShell(body, css, tokensCss) {
+function fallbackShell(body: string, css: string, tokensCss: string): string {
   return `<!DOCTYPE html>
 <html lang="{{MALKUTH_LANG}}" dir="{{MALKUTH_DIR}}">
 <head>
@@ -98,7 +103,7 @@ function fallbackShell(body, css, tokensCss) {
 }
 
 /** sha256 over every build input, so the stamp can be audited later. */
-function inputsFingerprint() {
+function inputsFingerprint(): { hash: string; files: Record<string, string> } {
   const files = [
     'index.html',
     'package.json',
@@ -107,8 +112,8 @@ function inputsFingerprint() {
     'vite.config.ts',
     'vite.ssr.config.ts',
   ]
-  const entries = []
-  const walk = (dir) => {
+  const entries: Array<[string, string]> = []
+  const walk = (dir: string): void => {
     for (const name of readdirSync(dir).sort()) {
       const path = join(dir, name)
       if (statSync(path).isDirectory()) walk(path)
@@ -129,7 +134,7 @@ function inputsFingerprint() {
   }
 }
 
-const pkgVersion = (name) =>
+const pkgVersion = (name: string): string =>
   JSON.parse(readFileSync(resolve(app, `node_modules/${name}/package.json`), 'utf8')).version
 
 // ------------------------------------------------------------------- main
@@ -141,7 +146,10 @@ const indexHtml = inlineSpa(staged)
 
 // 2. SSR-prerendered fallback markup (markers intact) + the theme snapshot.
 if (!existsSync(stageSsr)) throw new Error(`publish: missing ${stageSsr} (SSR pass not run)`)
-const { renderPrerenderBody, designTokens } = await import(`${stageSsr}?v=${Date.now()}`)
+const { renderPrerenderBody, designTokens } = (await import(`${stageSsr}?v=${Date.now()}`)) as {
+  renderPrerenderBody: () => Promise<string>
+  designTokens: () => { dark: Record<string, string>; light: Record<string, string> }
+}
 const body = await renderPrerenderBody()
 const tokens = designTokens()
 
@@ -171,15 +179,15 @@ mkdirSync(outDir, { recursive: true })
 const stampPath = join(outDir, 'build-stamp.json')
 rmSync(stampPath, { force: true }) // invalidate BEFORE touching artifacts
 
-const tmp = (path) => `${path}.tmp-${process.pid}`
-function put(name, contents) {
+const tmp = (path: string): string => `${path}.tmp-${process.pid}`
+function put(name: string, contents: string): Artifact {
   const target = join(outDir, name)
   writeFileSync(tmp(target), contents)
   renameSync(tmp(target), target)
   return { bytes: Buffer.byteLength(contents), sha256: sha256(contents) }
 }
 
-const artifacts = {
+const artifacts: Record<string, Artifact> = {
   'index.html': put('index.html', indexHtml),
   'fallback.html': put('fallback.html', fallbackHtml),
   'hikari-tokens.json': put('hikari-tokens.json', JSON.stringify(tokenSnapshot, null, 2) + '\n'),
@@ -190,7 +198,7 @@ const stamp = {
   ok: true,
   schema: 1,
   builtAt: new Date().toISOString(),
-  pipeline: 'scripts/build.mjs -> scripts/publish.mjs',
+  pipeline: 'scripts/build.ts -> scripts/publish.ts',
   hikari: tokenSnapshot.hikari_version,
   vue: pkgVersion('vue'),
   vite: pkgVersion('vite'),

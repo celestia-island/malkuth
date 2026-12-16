@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url'
 
 const root = fileURLToPath(new URL('.', import.meta.url))
 
-// SSR pass: bundles the prerender entry for Node so scripts/publish.mjs can
+// SSR pass: bundles the prerender entry for Node so scripts/publish.ts can
 // `import()` it and render the fallback page at build time.
 //
 // `noExternal: true` is required: hikari is distributed as raw .tsx source,

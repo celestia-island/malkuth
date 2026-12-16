@@ -1,9 +1,9 @@
 #!/usr/bin/env node
-// build.mjs — the single entry point `cargo build` reaches through build.rs
+// build.ts — the single entry point `cargo build` reaches through build.rs
 // (`pnpm build`): two vite passes, then exactly one publisher.
 //
 // Nothing outside target/landing_page/.stage/ is written until both passes
-// have exited 0, and scripts/publish.mjs deletes the build stamp BEFORE it
+// have exited 0, and scripts/publish.ts deletes the build stamp BEFORE it
 // touches artifacts. build.rs refuses to embed a directory without a stamp,
 // so a half-written or failed build can never be mistaken for a good one.
 import { spawnSync } from 'node:child_process'
@@ -21,7 +21,7 @@ const vite = resolve(app, 'node_modules/vite/bin/vite.js')
 const vueTsc = resolve(app, 'node_modules/vue-tsc/bin/vue-tsc.js')
 const outDir = resolve(app, '../../target/landing_page')
 
-function step(label, file, args) {
+function step(label: string, file: string, args: string[]): void {
   console.log(`\n── ${label} ${'─'.repeat(Math.max(0, 56 - label.length))}`)
   const res = spawnSync(file, args, { cwd: app, stdio: 'inherit' })
   if (res.error) {
@@ -59,7 +59,7 @@ if (existsSync(vueTsc)) {
 step('vite build (SPA)', process.execPath, [vite, 'build'])
 step('vite build (SSR prerender)', process.execPath, [vite, 'build', '--config', 'vite.ssr.config.ts'])
 step('publish (inline + prerender + tokens)', process.execPath, [
-  resolve(app, 'scripts/publish.mjs'),
+  resolve(app, 'scripts/publish.ts'),
 ])
 
 console.log('\nbuild: ok')

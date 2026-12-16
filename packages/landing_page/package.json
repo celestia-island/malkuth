@@ -5,10 +5,10 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "node scripts/build.mjs",
+    "build": "node scripts/build.ts",
     "build:spa": "vite build",
     "build:ssr": "vite build --config vite.ssr.config.ts",
-    "gen-pages": "node scripts/build.mjs",
+    "gen-pages": "node scripts/build.ts",
     "typecheck": "vue-tsc --noEmit -p tsconfig.json"
   },
   "dependencies": {

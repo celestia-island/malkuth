@@ -52,16 +52,24 @@ build-bins:
 test-cli: build-bins
     {{python_cmd}} scripts/tests/run_all.py
 
+# The landing page's own Node tests (pin: no .mjs/.cjs sources in the tree).
+# Node 24 strips types, so the scripts and this test run as TypeScript with no
+# build step; `pnpm install` in packages/landing_page is not needed for it.
+test-js:
+    cd packages/landing_page; node --test scripts/*.test.ts
+
 # Build all features.
 build:
     cargo build --all-features
 
-# One-shot local gate: fmt-check + clippy + cargo tests + python integration tests.
+# One-shot local gate: fmt-check + clippy + cargo tests + python integration tests
+# + the landing page's own Node tests.
 ci:
     just fmt-check
     just clippy
     just test
     just test-cli
+    just test-js
 
 # ── npx distribution (local dry-run) ─────────────────────────────────────────
 #

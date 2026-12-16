@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// Artifacts build.rs embeds. `target/` copies are produced by
-/// `packages/landing_page/scripts/build.mjs`; the committed copies under
+/// `packages/landing_page/scripts/build.ts`; the committed copies under
 /// `src/info_page/` keep no-node builds (CI) working.
 const SPA_HTML: &str = "index.html";
 const FALLBACK_HTML: &str = "fallback.html";
@@ -500,7 +500,7 @@ fn assert_card_slice_shape(card_css: &str, source: &Path) {
 /// * a **colour** token (`--color-*` or the snapshot's `--hi-color-*` alias
 ///   family) is painted by the theme snapshot; a slice may also declare one
 ///   deliberately (an override), which this check accepts — the extractor
-///   never produces such a declaration (`scripts/css-rules.mjs` leaves colour
+///   never produces such a declaration (`scripts/css-rules.ts` leaves colour
 ///   declarations out of the slice), so today this arm is latent. A bare
 ///   lookup naming a colour needs BOTH scheme maps to paint it: a key present
 ///   in only one map would silently leave that scheme unpainted (and

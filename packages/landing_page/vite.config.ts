@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 
 const root = fileURLToPath(new URL('.', import.meta.url))
 
-// SPA pass. Writes ONLY into the staging directory: scripts/publish.mjs is
+// SPA pass. Writes ONLY into the staging directory: scripts/publish.ts is
 // the single writer of the artifacts build.rs embeds, and it runs only after
 // every vite pass has exited 0. The previous in-tree `closeBundle` inlining
 // rewrote dist even on a failed build, which is exactly the trap this shape
