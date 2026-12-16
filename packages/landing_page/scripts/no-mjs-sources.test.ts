@@ -79,15 +79,36 @@ function quietGit(args: readonly string[]): void {
 /** Scratch directory for probe files; removed again with the probe. */
 const PROBE_DIR = 'packages/landing_page/scripts/.probe'
 
-/** Remove the scratch directory, including a copy left behind by a killed run. */
+/** The DOM-type probe test 9 writes; a killed run can leave it behind. */
+const DOM_PROBE = 'packages/landing_page/scripts/dom-probe.ts'
+
+/**
+ * Drop the scratch directory and any probe the index still carries.
+ *
+ * The probe path is deliberately NOT gitignored: the untracked-`.mjs` control
+ * (MUT:no-mjs-sources-others) needs `--others --exclude-standard` to list it.
+ * A killed run can leave a staged probe in the index with its file gone, so
+ * the entry is dropped here too (MUT:probe-index-heal).
+ */
 function clearProbeDir(): void {
   rmSync(resolve(repoRoot, PROBE_DIR), { recursive: true, force: true })
+  quietGit(['rm', '-r', '--cached', '--quiet', '--force', '--ignore-unmatch', '--', PROBE_DIR])
+}
+
+/** Remove a stale DOM probe so the next vue-tsc run is not red on it. */
+function clearDomProbe(): void {
+  rmSync(resolve(repoRoot, DOM_PROBE), { force: true })
 }
 
 // A killed run would otherwise leave `.probe/untracked.mjs` behind and the next
 // run's first scan would see it (MUT:no-mjs-sources). Clear it at import time,
 // before any test runs.
 clearProbeDir()
+
+// A killed run would also leave `scripts/dom-probe.ts` behind, and the next
+// vue-tsc run would red on TS2304/TS2584 (MUT:dom-probe-self-heal). Clear it
+// at import time, before any test runs.
+clearDomProbe()
 
 /**
  * Plant a probe file under the scratch directory inside the repo, run `fn`,
@@ -172,7 +193,7 @@ test('package.json scripts name only .ts entries under scripts/, and they exist'
 const MJS_MENTIONS: readonly { path: string; mentions: number; why: string }[] = [
   {
     path: 'packages/landing_page/scripts/no-mjs-sources.test.ts',
-    mentions: 18,
+    mentions: 19,
     why: 'this pin names the extension it bans',
   },
   {
@@ -290,6 +311,8 @@ function vueTscResult(project: string): { status: number; output: string } {
 
 // MUT:tsconfig-scripts-lib — widening `scripts/tsconfig.json`'s `lib` to
 // include DOM lets this probe compile and fails the test below.
+// MUT:tsconfig-scripts-types — dropping `"types": []` from
+// `scripts/tsconfig.json` fails the same test below.
 test('the scripts tsconfig refuses DOM types', () => {
   const raw = readFileSync(resolve(appRoot, 'scripts/tsconfig.json'), 'utf8')
   const config = JSON.parse(raw.replace(/^\s*\/\/.*$/gm, '')) as {
@@ -300,7 +323,7 @@ test('the scripts tsconfig refuses DOM types', () => {
   assert.ok(!lib.some((name) => /^dom/i.test(name)), `scripts tsconfig lib includes DOM: ${JSON.stringify(lib)}`)
   assert.deepEqual(config.compilerOptions?.types, [], 'scripts tsconfig must set "types": []')
 
-  const probe = resolve(appRoot, 'scripts/dom-probe.ts')
+  const probe = resolve(repoRoot, DOM_PROBE)
   writeFileSync(probe, 'const doc: Document = document\n')
   try {
     const scripts = vueTscResult('scripts/tsconfig.json')
@@ -336,6 +359,7 @@ function justBinary(): string {
 /** Shape of the `just --dump --dump-format json` fields this pin reads. */
 interface JustRecipe {
   body: unknown[][]
+  dependencies?: { recipe: string }[]
 }
 
 interface JustDump {
@@ -372,6 +396,7 @@ function resolvedJustChain(dump: JustDump, start: string, maxDepth = 6): string[
     seen.push(name)
     const recipe = dump.recipes[name]
     if (recipe === undefined) return
+    for (const dependency of recipe.dependencies ?? []) visit(dependency.recipe, depth + 1)
     for (const line of recipeLines(recipe)) {
       if (line.trim().startsWith('#')) continue
       const match = JUST_INVOKES.exec(line)
@@ -384,19 +409,22 @@ function resolvedJustChain(dump: JustDump, start: string, maxDepth = 6): string[
 
 // MUT:ci-wires-test-js — a duplicate `ci` recipe without `just test-js`
 // (last definition wins), a commented-out call inside `test-js`, and a deleted
-// line all fail the test below.
+// line all fail the test below; so does a decoy runner string placed in
+// another recipe while `test-js` itself runs nothing.
+//
+// The walk also follows recipe dependencies (a `ci: test-js` form) — `just
+// --dump` reports them under `dependencies`, not `body`. Aliases (`just tj`)
+// are not followed: `just --dump` lists them separately and that shape stays
+// fail-closed (red), never a silent green.
 test('just resolves the ci recipe to a chain that runs scripts/run_tests.py', () => {
   const dump = justRecipeDump()
   const chain = resolvedJustChain(dump, 'ci')
   assert.ok(chain.includes('test-js'), `the resolved ci recipe does not reach test-js: ${JSON.stringify(chain)}`)
-  const runnable = chain
-    .flatMap((name) => {
-      const recipe = dump.recipes[name]
-      return recipe === undefined ? [] : recipeLines(recipe)
-    })
-    .filter((line) => !line.trim().startsWith('#'))
+  const testJs = dump.recipes['test-js']
+  assert.ok(testJs !== undefined, 'justfile has no test-js recipe')
+  const runnable = recipeLines(testJs).filter((line) => !line.trim().startsWith('#'))
   assert.ok(
     runnable.some((line) => line.includes('scripts/run_tests.py')),
-    `no resolved recipe line runs the count-holding runner: ${JSON.stringify(runnable)}`,
+    `the test-js recipe does not run the count-holding runner: ${JSON.stringify(runnable)}`,
   )
 })
