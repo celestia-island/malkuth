@@ -8,7 +8,6 @@
 name = "aws-lc-sys"
 
 [sources]
-# plana ships from git (branch = "master"), not crates.io — the source
-# allowlist must name it (the sibling repos already do).
-allow-git = ["https://github.com/celestia-island/plana"]
+# crates.io is the only permitted source; the last plana git dependency
+# (plana-error-landing) moved to the registry.
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
