@@ -52,11 +52,14 @@ build-bins:
 test-cli: build-bins
     {{python_cmd}} scripts/tests/run_all.py
 
-# The landing page's own Node tests (pin: no .mjs/.cjs sources in the tree).
-# Node 24 strips types, so the scripts and this test run as TypeScript with no
-# build step; `pnpm install` in packages/landing_page is not needed for it.
+# The landing page's own Node tests: the module-script pin, the referencer
+# pins and the tsconfig coverage pins (see packages/landing_page/scripts/).
+# `scripts/run_tests.py` names the test file explicitly and holds the TAP
+# pass count, so a deleted test file cannot read as a green gate.
+# Node >= 22.18 strips TypeScript types by default — the floor for running the
+# .ts build scripts directly; build.rs also pins a v24.18.0 pnpm candidate.
 test-js:
-    cd packages/landing_page; node --test scripts/*.test.ts
+    cd packages/landing_page; {{python_cmd}} scripts/run_tests.py
 
 # Build all features.
 build:
