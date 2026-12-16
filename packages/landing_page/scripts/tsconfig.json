@@ -1,0 +1,15 @@
+{
+  // The build scripts are a separate TypeScript program from the SPA: they
+  // use Node builtins (declared in node-builtins.d.ts) and must never widen
+  // the SPA's lib (DOM) or its global scope. `just test-js` pins that the SPA
+  // program lists no file under scripts/, and that this one lists the three
+  // converted scripts.
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "lib": ["ES2022"],
+    "types": [],
+    "noEmit": true,
+    "allowImportingTsExtensions": true
+  },
+  "include": ["./*.ts"]
+}

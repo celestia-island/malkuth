@@ -11,7 +11,7 @@
 // Three surfaces consume this module:
 //   1. the SPA (src/main.ts) — applies the vars at runtime and follows
 //      `prefers-color-scheme`;
-//   2. the prerendered fallback page — scripts/publish.mjs snapshots the same
+//   2. the prerendered fallback page — scripts/publish.ts snapshots the same
 //      vars into hikari-tokens.json, which build.rs embeds as Rust consts;
 //   3. the 503 restart page — proxy.rs renders that snapshot inline.
 // One definition, three consumers: a colour change here cannot leave either

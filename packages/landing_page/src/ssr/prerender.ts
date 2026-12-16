@@ -1,6 +1,6 @@
 // SSR entry — bundled by `vite build --config vite.ssr.config.ts` into
 // target/landing_page/.stage/ssr/prerender.mjs and imported by
-// scripts/publish.mjs at build time.
+// scripts/publish.ts at build time.
 //
 // It exports two things:
 //   * renderPrerenderBody() — the static page markup, with every per-request

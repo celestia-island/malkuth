@@ -52,16 +52,27 @@ build-bins:
 test-cli: build-bins
     {{python_cmd}} scripts/tests/run_all.py
 
+# The landing page's own Node tests: the module-script pin, the referencer
+# pins and the tsconfig coverage pins (see packages/landing_page/scripts/).
+# `scripts/run_tests.py` names the test file explicitly and holds the TAP
+# pass count, so a deleted test file cannot read as a green gate.
+# Node >= 22.18 strips TypeScript types by default — the floor for running the
+# .ts build scripts directly; build.rs also pins a v24.18.0 pnpm candidate.
+test-js:
+    cd packages/landing_page; {{python_cmd}} scripts/run_tests.py
+
 # Build all features.
 build:
     cargo build --all-features
 
-# One-shot local gate: fmt-check + clippy + cargo tests + python integration tests.
+# One-shot local gate: fmt-check + clippy + cargo tests + python integration tests
+# + the landing page's own Node tests.
 ci:
     just fmt-check
     just clippy
     just test
     just test-cli
+    just test-js
 
 # ── npx distribution (local dry-run) ─────────────────────────────────────────
 #

@@ -1,14 +1,21 @@
 #!/usr/bin/env node
-// Minimal brace-aware CSS walker shared by publish.mjs (spinner extraction).
+// Minimal brace-aware CSS walker shared by publish.ts (spinner extraction).
 // Deliberately tiny: the landing page only ever needs to pull a handful of
 // compiled rules out of the stylesheet vite just emitted, so this is not a
 // general CSS parser.
 
+/** One leaf rule: its selector prelude, its body, and the enclosing at-rules. */
+export interface CssRule {
+  selector: string
+  body: string
+  atRules: string[]
+}
+
 /** Strip /* *\/ comments without touching string literals. */
-export function stripComments(css) {
+export function stripComments(css: string): string {
   let out = ''
   let i = 0
-  let quote = null
+  let quote: string | null = null
   while (i < css.length) {
     const c = css[i]
     if (quote) {
@@ -40,12 +47,16 @@ export function stripComments(css) {
  * Yield every leaf rule as `{ selector, body, atRules }`, where `atRules`
  * carries the enclosing `@media`/`@supports` preludes (outermost first).
  */
-export function* walkRules(css, offset = 0, atRules = []) {
+export function* walkRules(
+  css: string,
+  offset = 0,
+  atRules: string[] = [],
+): Generator<CssRule, void, unknown> {
   let i = offset
   const len = css.length
   while (i < len) {
     let prelude = ''
-    let quote = null
+    let quote: string | null = null
     while (i < len) {
       const c = css[i]
       if (quote) {
@@ -107,7 +118,7 @@ export function* walkRules(css, offset = 0, atRules = []) {
  * from the component.
  */
 /** Extract one at-rule block verbatim (`@keyframes …{…}`), braces balanced. */
-function atRuleBlock(css, prelude) {
+function atRuleBlock(css: string, prelude: string): string | null {
   const at = css.indexOf(prelude)
   if (at === -1) return null
   const open = css.indexOf('{', at)
@@ -123,9 +134,9 @@ function atRuleBlock(css, prelude) {
   return null
 }
 
-export function extractSpinnerCss(css) {
+export function extractSpinnerCss(css: string): string {
   const flat = stripComments(css)
-  const parts = []
+  const parts: string[] = []
   for (const rule of walkRules(flat)) {
     const text = `${rule.selector.trim()}{${rule.body.trim()}}`
     const wrapped = rule.atRules.reduceRight(
@@ -208,13 +219,13 @@ const RESTART_REQUIRED = [
   '.hk-btn-primary',
 ]
 
-const selectorClasses = (selector) =>
+const selectorClasses = (selector: string): string[] =>
   [...selector.matchAll(/\.([A-Za-z0-9_-]+)/g)].map((match) => match[1])
 
-export function extractRestartCss(css, colorTokens) {
+export function extractRestartCss(css: string, colorTokens: Iterable<string>): string {
   const flat = stripComments(css)
-  const colors = new Set(colorTokens)
-  const allowed = new Set(RESTART_CLASSES)
+  const colors = new Set<string>(colorTokens)
+  const allowed = new Set<string>(RESTART_CLASSES)
   const rules = [...walkRules(flat)]
 
   // A rule belongs to the page when every class its selectors name is one the
@@ -230,18 +241,18 @@ export function extractRestartCss(css, colorTokens) {
     if (!selectors.some((selector) => selector.split(',').some((one) => one.trim() === required))) {
       throw new Error(
         `the compiled CSS has no \`${required}\` rule any more — update RESTART_CLASSES/` +
-          'RESTART_REQUIRED in scripts/css-rules.mjs and the 503 page markup together',
+          'RESTART_REQUIRED in scripts/css-rules.ts and the 503 page markup together',
       )
     }
   }
 
   // Group by enclosing at-rules so `@media` survives as one block instead of
   // one wrapper per rule. Map preserves the stylesheet's order.
-  const groups = new Map()
+  const groups = new Map<string, { atRules: string[]; rules: string[] }>()
   for (const rule of kept) {
     const key = rule.atRules.join('&&')
     if (!groups.has(key)) groups.set(key, { atRules: rule.atRules, rules: [] })
-    groups.get(key).rules.push(`${rule.selector.trim()}{${rule.body.trim()}}`)
+    groups.get(key)!.rules.push(`${rule.selector.trim()}{${rule.body.trim()}}`)
   }
   let out = ''
   for (const group of groups.values()) {
@@ -269,7 +280,7 @@ export function extractRestartCss(css, colorTokens) {
   // such a name may be declared nowhere and still pass — if a future design
   // token is only ever read that way, it will fall to the browser default
   // rather than fail the build, so give load-bearing tokens no fallback.
-  const local = new Set()
+  const local = new Set<string>()
   for (const rule of kept) {
     for (const decl of rule.body.split(';')) {
       const colon = decl.indexOf(':')
@@ -278,7 +289,7 @@ export function extractRestartCss(css, colorTokens) {
       }
     }
   }
-  const root = new Map()
+  const root = new Map<string, string>()
   for (const rule of rules) {
     if (rule.selector.trim() !== ':root') continue
     for (const decl of rule.body.split(';')) {
@@ -286,10 +297,10 @@ export function extractRestartCss(css, colorTokens) {
       if (colon > 0) root.set(decl.slice(0, colon).trim(), decl.slice(colon + 1).trim())
     }
   }
-  const resolveVars = (text) => {
-    const names = []
+  const resolveVars = (text: string): string[] => {
+    const names: string[] = []
     const re = /var\(\s*(--[A-Za-z0-9_-]+)(\s*[,)])/g
-    let match
+    let match: RegExpExecArray | null
     while ((match = re.exec(text))) {
       // `var(--x)` has no fallback, so the page needs a value; `var(--x, …)`
       // carries its own.
@@ -297,11 +308,11 @@ export function extractRestartCss(css, colorTokens) {
     }
     return names
   }
-  const scale = new Map()
+  const scale = new Map<string, string>()
   const queue = resolveVars(out)
-  const missing = []
+  const missing: string[] = []
   while (queue.length) {
-    const name = queue.pop()
+    const name = queue.pop()!
     if (scale.has(name) || colors.has(name) || local.has(name)) continue
     const value = root.get(name)
     if (value === undefined) {
@@ -327,7 +338,7 @@ export function extractRestartCss(css, colorTokens) {
 }
 
 /** `:root{...}` for one custom-property map. */
-export function rootBlock(decls) {
+export function rootBlock(decls: Record<string, string>): string {
   const body = Object.entries(decls)
     .map(([name, value]) => `${name}:${value}`)
     .join(';')

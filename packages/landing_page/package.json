@@ -3,13 +3,16 @@
   "version": "0.2.18",
   "private": true,
   "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
   "scripts": {
     "dev": "vite",
-    "build": "node scripts/build.mjs",
+    "build": "node scripts/build.ts",
     "build:spa": "vite build",
     "build:ssr": "vite build --config vite.ssr.config.ts",
-    "gen-pages": "node scripts/build.mjs",
-    "typecheck": "vue-tsc --noEmit -p tsconfig.json"
+    "gen-pages": "node scripts/build.ts",
+    "typecheck": "vue-tsc --noEmit -p tsconfig.json && vue-tsc --noEmit -p scripts/tsconfig.json"
   },
   "dependencies": {
     "@celestia-island/hikari": "^0.55",
