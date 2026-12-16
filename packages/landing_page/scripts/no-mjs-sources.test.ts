@@ -67,7 +67,7 @@ function gitPaths(args: readonly string[]): string[] {
   return [...new Set(out.split('\u0000').filter((path) => path.length > 0))].sort()
 }
 
-/** Best-effort cleanup that never masks the assertion that already fired. */
+/** Best-effort cleanup so the assertion failure stays the reported one. */
 function quietGit(args: readonly string[]): void {
   try {
     execFileSync('git', args, { cwd: repoRoot, stdio: 'ignore' })
