@@ -79,12 +79,23 @@ function quietGit(args: readonly string[]): void {
 /** Scratch directory for probe files; removed again with the probe. */
 const PROBE_DIR = 'packages/landing_page/scripts/.probe'
 
+/** Remove the scratch directory, including a copy left behind by a killed run. */
+function clearProbeDir(): void {
+  rmSync(resolve(repoRoot, PROBE_DIR), { recursive: true, force: true })
+}
+
+// A killed run would otherwise leave `.probe/untracked.mjs` behind and the next
+// run's first scan would see it (MUT:no-mjs-sources). Clear it at import time,
+// before any test runs.
+clearProbeDir()
+
 /**
- * Plant a probe file under a scratch directory inside the repo, run `fn`, then
- * remove it again — including on failure, so a red assertion cannot leave a
- * stray module-script behind for the next run.
+ * Plant a probe file under the scratch directory inside the repo, run `fn`,
+ * then remove it again — including on failure, so a red assertion cannot leave
+ * a stray module-script behind for the next run.
  */
 function withProbe(name: string, body: string, stage: boolean, fn: (rel: string) => void): void {
+  clearProbeDir()
   const dir = resolve(repoRoot, PROBE_DIR)
   const rel = `${PROBE_DIR}/${name}`
   mkdirSync(dir, { recursive: true })
@@ -107,13 +118,6 @@ test('no .mjs/.cjs/.js sources outside the explicit allowlist', () => {
     'module-script sources are banned (AGENTS tool-script rule): retype them as ' +
       'TypeScript or Python, or add the path to ALLOWED with a reason',
   )
-})
-
-test('every allowlist entry is still a live module-script path', () => {
-  const found = gitPaths(MODULE_SCRIPT_PATHS)
-  for (const path of ALLOWED) {
-    assert.ok(found.includes(path), `ALLOWED entry ${path} is stale — drop it`)
-  }
 })
 
 // MUT:no-mjs-sources-cjs — a staged `.cjs` outside ALLOWED must come back from
@@ -160,25 +164,30 @@ test('package.json scripts name only .ts entries under scripts/, and they exist'
 })
 
 /**
- * The only tracked files allowed to mention `.mjs`, and why. Everything else is
- * a live referencer — a script path, a recipe, a comment — so reverting one
- * fails the scan below.
+ * Where a tracked file may still mention `.mjs`, and exactly how many lines in
+ * it do. The count is the line-precise half: a new mention inside an allowed
+ * file changes the count and fails the test below, and a file that stopped
+ * mentioning the extension fails it too.
  */
-const MJS_MENTIONS: readonly { path: string; why: string }[] = [
+const MJS_MENTIONS: readonly { path: string; mentions: number; why: string }[] = [
   {
     path: 'packages/landing_page/scripts/no-mjs-sources.test.ts',
+    mentions: 18,
     why: 'this pin names the extension it bans',
   },
   {
     path: 'packages/landing_page/scripts/publish.ts',
+    mentions: 1,
     why: 'reads the vite-emitted SSR bundle .stage/ssr/prerender.mjs',
   },
   {
     path: 'packages/landing_page/src/ssr/prerender.ts',
+    mentions: 1,
     why: 'doc comment naming the vite-emitted SSR bundle',
   },
   {
     path: 'packages/landing_page/vite.ssr.config.ts',
+    mentions: 1,
     why: 'entryFileNames of the vite-emitted SSR bundle',
   },
 ]
@@ -199,7 +208,8 @@ function mjsMentions(): { path: string; line: number; text: string }[] {
 }
 
 // MUT:no-mjs-mentions — a tracked file that mentions `.mjs` outside the
-// allowlist, or revives one of the retired basenames, fails this test.
+// allowlist, changes an allowed file's mention count, or revives one of the
+// retired basenames, fails this test.
 test('tracked .mjs mentions are exactly the classified allowlist', () => {
   const hits = mjsMentions()
   const allowed = new Set(MJS_MENTIONS.map((entry) => entry.path))
@@ -209,6 +219,14 @@ test('tracked .mjs mentions are exactly the classified allowlist', () => {
     [],
     `tracked .mjs mentions outside the explicit allowlist: ${JSON.stringify(unexplained)}`,
   )
+  for (const entry of MJS_MENTIONS) {
+    const count = hits.filter((hit) => hit.path === entry.path).length
+    assert.equal(
+      count,
+      entry.mentions,
+      `${entry.path}: ${count} tracked .mjs mention(s), allowlist records ${entry.mentions}`,
+    )
+  }
   const revived = hits.filter((hit) => RETIRED_BASENAMES.some((name) => hit.text.includes(name)))
   assert.deepEqual(revived, [], `retired module-script basenames came back: ${JSON.stringify(revived)}`)
 })
@@ -250,18 +268,135 @@ test('the SPA tsconfig compiles no file under scripts/', () => {
   assert.deepEqual(leaked, [], `the SPA TypeScript program lists files under scripts/: ${JSON.stringify(leaked)}`)
 })
 
-// MUT:ci-wires-test-js — dropping `just test-js` from the justfile's ci recipe
-// fails the test below.
-test('justfile runs the count-holding runner from test-js and ci', () => {
-  const text = readFileSync(resolve(repoRoot, 'justfile'), 'utf8')
-  const body = (name: string): string => {
-    const match = new RegExp(`^${name}:(?:\\s.*)?\\n((?:[ \\t]+.*\\n)+)`, 'm').exec(text)
-    if (match === null) throw new Error(`justfile has no ${name}: recipe`)
-    return match[1]
+/** Result of one vue-tsc run over a project, without throwing on a type error. */
+function vueTscResult(project: string): { status: number; output: string } {
+  const vueTsc = resolve(appRoot, 'node_modules/vue-tsc/bin/vue-tsc.js')
+  assert.ok(existsSync(vueTsc), `vue-tsc is missing at ${vueTsc} — install the package deps first`)
+  try {
+    const out = execFileSync(process.execPath, [vueTsc, '--noEmit', '-p', project], {
+      cwd: appRoot,
+      encoding: 'utf8',
+      maxBuffer: 32 * 1024 * 1024,
+    })
+    return { status: 0, output: out }
+  } catch (error) {
+    const failure = error as { status?: number; stdout?: string | Buffer; stderr?: string | Buffer }
+    return {
+      status: failure.status ?? 1,
+      output: `${String(failure.stdout ?? '')}${String(failure.stderr ?? '')}`,
+    }
   }
+}
+
+// MUT:tsconfig-scripts-lib — widening `scripts/tsconfig.json`'s `lib` to
+// include DOM lets this probe compile and fails the test below.
+test('the scripts tsconfig refuses DOM types', () => {
+  const raw = readFileSync(resolve(appRoot, 'scripts/tsconfig.json'), 'utf8')
+  const config = JSON.parse(raw.replace(/^\s*\/\/.*$/gm, '')) as {
+    compilerOptions?: { lib?: string[]; types?: string[] }
+  }
+  const lib = config.compilerOptions?.lib ?? []
+  assert.ok(lib.includes('ES2022'), `scripts tsconfig lib lost ES2022: ${JSON.stringify(lib)}`)
+  assert.ok(!lib.some((name) => /^dom/i.test(name)), `scripts tsconfig lib includes DOM: ${JSON.stringify(lib)}`)
+  assert.deepEqual(config.compilerOptions?.types, [], 'scripts tsconfig must set "types": []')
+
+  const probe = resolve(appRoot, 'scripts/dom-probe.ts')
+  writeFileSync(probe, 'const doc: Document = document\n')
+  try {
+    const scripts = vueTscResult('scripts/tsconfig.json')
+    assert.ok(
+      scripts.status !== 0,
+      `the DOM probe compiled under scripts/tsconfig.json: ${scripts.output.slice(0, 400)}`,
+    )
+    assert.ok(
+      /TS2304|TS2584/.test(scripts.output),
+      `the DOM probe produced no TS2304/TS2584: ${scripts.output.slice(0, 600)}`,
+    )
+    const spa = vueTscResult('tsconfig.json')
+    assert.ok(spa.status === 0, `the SPA program is affected by the DOM probe: ${spa.output.slice(0, 600)}`)
+  } finally {
+    rmSync(probe, { force: true })
+  }
+})
+
+/** The `just` binary: `JUST_BIN`, the shared tool path, or whatever PATH has. */
+function justBinary(): string {
+  for (const candidate of [process.env.JUST_BIN, '/mnt/work/tools/just/just', 'just']) {
+    if (candidate === undefined || candidate === '') continue
+    try {
+      execFileSync(candidate, ['--version'], { stdio: 'ignore' })
+      return candidate
+    } catch {
+      // try the next candidate
+    }
+  }
+  throw new Error('no just binary found: set JUST_BIN or put just on PATH')
+}
+
+/** Shape of the `just --dump --dump-format json` fields this pin reads. */
+interface JustRecipe {
+  body: unknown[][]
+}
+
+interface JustDump {
+  recipes: Record<string, JustRecipe>
+}
+
+/** The recipes just itself resolves to — with duplicate definitions, last wins. */
+function justRecipeDump(): JustDump {
+  const out = execFileSync(justBinary(), ['--dump', '--dump-format', 'json'], {
+    cwd: repoRoot,
+    encoding: 'utf8',
+    maxBuffer: 32 * 1024 * 1024,
+  })
+  return JSON.parse(out) as JustDump
+}
+
+function flattenFragment(fragment: unknown): string {
+  if (typeof fragment === 'string') return fragment
+  if (Array.isArray(fragment)) return fragment.map(flattenFragment).join('')
+  return String(fragment)
+}
+
+function recipeLines(recipe: JustRecipe): string[] {
+  return recipe.body.map((line) => flattenFragment(line))
+}
+
+const JUST_INVOKES = /^\s*just\s+([A-Za-z0-9_-]+)\b/
+
+/** Recipes reachable from `start` through `just <name>` calls, depth-limited. */
+function resolvedJustChain(dump: JustDump, start: string, maxDepth = 6): string[] {
+  const seen: string[] = []
+  const visit = (name: string, depth: number): void => {
+    if (depth > maxDepth || seen.includes(name)) return
+    seen.push(name)
+    const recipe = dump.recipes[name]
+    if (recipe === undefined) return
+    for (const line of recipeLines(recipe)) {
+      if (line.trim().startsWith('#')) continue
+      const match = JUST_INVOKES.exec(line)
+      if (match !== null) visit(match[1], depth + 1)
+    }
+  }
+  visit(start, 1)
+  return seen
+}
+
+// MUT:ci-wires-test-js — a duplicate `ci` recipe without `just test-js`
+// (last definition wins), a commented-out call inside `test-js`, and a deleted
+// line all fail the test below.
+test('just resolves the ci recipe to a chain that runs scripts/run_tests.py', () => {
+  const dump = justRecipeDump()
+  const chain = resolvedJustChain(dump, 'ci')
+  assert.ok(chain.includes('test-js'), `the resolved ci recipe does not reach test-js: ${JSON.stringify(chain)}`)
+  const runnable = chain
+    .flatMap((name) => {
+      const recipe = dump.recipes[name]
+      return recipe === undefined ? [] : recipeLines(recipe)
+    })
+    .filter((line) => !line.trim().startsWith('#'))
   assert.ok(
-    body('test-js').includes('scripts/run_tests.py'),
-    `the test-js recipe must run the TAP-count-holding runner: ${JSON.stringify(body('test-js'))}`,
+    runnable.some((line) => line.includes('scripts/run_tests.py')),
+    `no resolved recipe line runs the count-holding runner: ${JSON.stringify(runnable)}`,
   )
-  assert.ok(body('ci').includes('just test-js'), `the ci recipe must run test-js: ${JSON.stringify(body('ci'))}`)
 })

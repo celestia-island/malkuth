@@ -71,6 +71,7 @@ declare module 'node:test' {
 declare const process: {
   readonly execPath: string
   readonly pid: number
+  readonly env: Record<string, string | undefined>
   exit(code?: number): never
 }
 

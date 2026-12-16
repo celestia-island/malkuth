@@ -27,7 +27,7 @@ TEST_FILES = ["scripts/no-mjs-sources.test.ts"]
 EXPECTED_TESTS = 10
 EXPECTED_PASS = 10
 
-TAP_SUMMARY = re.compile(r"^# (?P<key>tests|pass|fail|cancelled|skipped) (?P<value>\d+)$")
+TAP_SUMMARY = re.compile(r"^# (?P<key>tests|pass|fail|cancelled|skipped|todo) (?P<value>\d+)$")
 
 
 def main() -> int:
@@ -72,7 +72,7 @@ def main() -> int:
         bad.append("# pass %s != %d" % (summary.get("pass"), EXPECTED_PASS))
     if summary.get("fail") != 0:
         bad.append("# fail %s != 0" % summary.get("fail"))
-    for key in ("cancelled", "skipped"):
+    for key in ("cancelled", "skipped", "todo"):
         if summary.get(key, 0) != 0:
             bad.append("# %s %d != 0" % (key, summary[key]))
 

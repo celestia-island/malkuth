@@ -113,8 +113,11 @@ function inputsFingerprint(): { hash: string; files: Record<string, string> } {
     'vite.ssr.config.ts',
   ]
   const entries: Array<[string, string]> = []
+  // Hidden entries are never build inputs: a stray editor lockfile or the test
+  // probe's scratch directory must not change the fingerprint the stamp records.
   const walk = (dir: string): void => {
     for (const name of readdirSync(dir).sort()) {
+      if (name.startsWith('.')) continue
       const path = join(dir, name)
       if (statSync(path).isDirectory()) walk(path)
       else entries.push([relative(app, path), sha256(readFileSync(path))])
