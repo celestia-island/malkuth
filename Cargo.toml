@@ -117,7 +117,7 @@ rustls = { version = "^0.23", optional = true, default-features = false, feature
 
 # The family configuration facility (kirino). One explicit file, values
 # optionally age-encrypted, unknown keys refused.
-kirino-config = "^0.9"
+kirino-config = "^0.10"
 
 [target.'cfg(unix)'.dependencies]
 libc = "^0.2"
