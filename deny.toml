@@ -1,4 +1,12 @@
 # cargo-deny policy. Run locally: cargo deny check.
+[graph]
+# Resolve the crate graph with every feature on. plana-error-landing is an
+# optional dependency that only `cli` enables, so a default-feature resolution
+# never looks at it — and a bare `cargo deny check` is exactly that (the
+# celestia-devtools `gate` step invokes it with no --all-features flag).
+# (MUT:graph-all-features)
+all-features = true
+
 [bans]
 
 # TLS policy: rustls with the pure-Rust ring provider only. aws-lc-sys needs
@@ -9,5 +17,11 @@ name = "aws-lc-sys"
 
 [sources]
 # crates.io is the only permitted source; the last plana git dependency
-# (plana-error-landing) moved to the registry.
+# (plana-error-landing) moved to the registry. Both `unknown-*` lints default
+# to "warn", so a git or second-registry dependency only printed a warning and
+# the check stayed green; "deny" makes the comment a failing check. Path
+# dependencies carry no source id and are matched by neither lint.
+# (MUT:sources-unknown-git)
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+unknown-git = "deny"
+unknown-registry = "deny"
