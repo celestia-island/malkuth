@@ -3,7 +3,7 @@
 ## 模型
 
 一個 **worker** 是一個可被獨立殺死（kill）的子行程，它恰好持有一個資源
-（一個 PLC 連線、一個序列埠、一個像 cosmos 或 pglite-proxy 這樣的 sidecar）。
+（一個 PLC 連線、一個序列埠、一個像 cosmos 這樣的 sidecar）。
 子行程就是**故障隔離的邊界**：如果資源崩潰，只有 worker 會重啟 —— 父行程
 繼續提供服務。
 

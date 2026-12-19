@@ -90,7 +90,7 @@ flowchart TD
     BASE["Base partagée (Layer 1 / 3)<br/>sémantique des signaux · vidange<br/>/healthz · /readyz (avec bit drain)<br/>socket activation + 3 adaptateurs déploiement<br/>← identique pour les trois projets"]
     BASE --> SUB_A["Sous-système A<br/>Réplica<br/>superviseurs en PAIRS (actif-actif)<br/>← LB serveur + màj progressive"]
     BASE --> SUB_B["Sous-système B<br/>Leader/Follower<br/>superviseur est leader ou follower<br/>← tolérance aux pannes périphérie"]
-    SUB_A --> WORKER["Abstraction Worker unifiée<br/>FSM de cycle de vie + redémarrage supervisé (permanent/transient)<br/>+ limite de débit fenêtre glissante<br/>← chaque « ressource-processus-enfant » pour les trois projets<br/>cosmos / pglite-proxy / workers par protocole"]
+    SUB_A --> WORKER["Abstraction Worker unifiée<br/>FSM de cycle de vie + redémarrage supervisé (permanent/transient)<br/>+ limite de débit fenêtre glissante<br/>← chaque « ressource-processus-enfant » pour les trois projets<br/>cosmos / workers par protocole"]
     SUB_B --> WORKER
 ```
 ### 3.1 La simplification clé : la mise à jour progressive *n'est pas* un troisième système
@@ -149,7 +149,7 @@ détruirait sa pureté — non recommandé.
 ### 5.1 `Worker` — une ressource-processus-enfant supervisée
 Un `Worker` est un processus tuable indépendamment qui détient exactement une
 ressource (une connexion PLC, un port série, un port d'écoute local, un
-sidecar comme cosmos / pglite-proxy). Le processus est la **frontière
+sidecar comme cosmos). Le processus est la **frontière
 d'isolation des pannes** : un bug dans la pile Modbus ne peut pas corrompre
 le worker S7comm.
 FSM de cycle de vie (tiré de `evernight/src/model_server.rs:128-139`) :
@@ -339,7 +339,7 @@ fondée.
 | Projet | rôle du superviseur | workers | stratégie |
 |---|---|---|---|
 | entelecheia (scepter) | un des réplicas | sidecar cosmos, conteneurs d'agents | **A Réplica** |
-| shittim-chest (chest) | un des réplicas | pglite-proxy (mock), channel intake | **A Réplica** |
+| shittim-chest (chest) | un des réplicas | channel intake | **A Réplica** |
 | appareil evernight (`sensor-poll`) | **leader / follower** | un worker par protocole (Modbus/S7/CAN/série) | **B Leader/Follower** |
 | evernight-server (central) | un des réplicas | conteneurs model_server | **A Réplica** |
 Sélection des fonctionnalités par projet (`malkuth`) :
@@ -392,7 +392,7 @@ Sélection des fonctionnalités par projet (`malkuth`) :
   (récupération depuis le JSONL lors de la promotion) ; chaude (le follower
   suit le journal du leader) différée.
 - S'il faut aussi englober le sidecar `cosmos` d'entelecheia et le
-  `pglite-proxy` de shittim-chest sous l'abstraction `Worker` unifiée :
+  `cosmos` de entelecheia sous l'abstraction `Worker` unifiée :
   oui convenu (unifier dans une seule abstraction worker pour les trois
   projets).
 ---

@@ -65,7 +65,7 @@ flowchart TD
     BASE["共享基座 (Layer 1 / 3)<br/>訊號語義 · 排空(drain)<br/>/healthz · /readyz(含 drain 位)<br/>socket activation + 3 種部署適配<br/>← 三個專案完全共用"]
     BASE --> SUB_A["子系統 A<br/>副本(Replica)<br/>supervisor 對等 (active-active)<br/>← 服務端負載平衡 + 滾動更新"]
     BASE --> SUB_B["子系統 B<br/>主備(Leader/Follower)<br/>supervisor 是 leader 或 follower<br/>← 邊緣容錯"]
-    SUB_A --> WORKER["統一 Worker 抽象<br/>生命週期狀態機 + 監督重啟 (permanent/transient) + 限頻<br/>← 三個專案所有#quot;子程序資源#quot;<br/>cosmos / pglite-proxy / 各協議 worker"]
+    SUB_A --> WORKER["統一 Worker 抽象<br/>生命週期狀態機 + 監督重啟 (permanent/transient) + 限頻<br/>← 三個專案所有#quot;子程序資源#quot;<br/>cosmos / 各協議 worker"]
     SUB_B --> WORKER
 ```
 ### 3.1 關鍵簡化:滾動更新*不是*第三套系統
@@ -110,7 +110,7 @@ plana 會迫使它變成"協議 + 可選執行時",毀掉其純淨性——不�
 ## 5. 核心抽象
 ### 5.1 `Worker` —— 一個被監督的子程序資源
 一個 `Worker` 是一個可獨立殺死的程序,它恰好持有一個資源(一條 PLC 連線、
-一個串列埠、一個本地監聽埠、一個如 cosmos / pglite-proxy 的 sidecar)。程序
+一個串列埠、一個本地監聽埠、一個如 cosmos 的 sidecar)。程序
 即**故障隔離邊界**:Modbus 棧的 bug 不會汙染 S7comm worker。
 生命週期狀態機(取自 `evernight/src/model_server.rs:128-139`):
 ```mermaid
@@ -253,7 +253,7 @@ worker 是 supervisor 的**子程序**(`kill_on_drop`)。主掛 → worker 成�
 | 專案 | supervisor 角色 | worker 們 | 策略 |
 |---|---|---|---|
 | entelecheia(scepter) | 副本之一 | cosmos sidecar、agent 容器 | **A 副本** |
-| shittim-chest(chest) | 副本之一 | pglite-proxy(mock)、channel intake | **A 副本** |
+| shittim-chest(chest) | 副本之一 | channel intake | **A 副本** |
 | evernight 裝置(`sensor-poll`) | **主 / 備** | 每協議一個 worker(Modbus/S7/CAN/串列埠) | **B 主備** |
 | evernight-server(中心) | 副本之一 | model_server 容器 | **A 副本** |
 各專案的 feature 選擇(`malkuth`):
@@ -290,7 +290,7 @@ worker 是 supervisor 的**子程序**(`kill_on_drop`)。主掛 → worker 成�
 - B 的冷備 vs 熱備:起步選冷備(提升時從 JSONL 恢復);熱備(備追主日誌)延
   後。
 - 是否把 entelecheia 的 `cosmos` sidecar 與 shittim-chest 的
-  `pglite-proxy` 也納入統一 `Worker` 抽象:已同意(三專案統一進同一套
+  `cosmos` 也納入統一 `Worker` 抽象:已同意(三專案統一進同一套
   worker 抽象)。
 ---
 *對應英文權威源:`docs/en/design/platform/supervision-and-rolling-update.md`。

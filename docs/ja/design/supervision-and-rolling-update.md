@@ -83,7 +83,7 @@ flowchart TD
     BASE["共有ベース (Layer 1 / 3)<br/>シグナルセマンティクス · ドレイン<br/>/healthz · /readyz (drain ビット付き)<br/>socket activation + 3 種のデプロイアダプタ<br/>← 三プロジェクトすべて完全に同一"]
     BASE --> SUB_A["サブシステム A<br/>Replica<br/>スーパバイザはピア (active-active)<br/>← サーバ LB + ローリング更新"]
     BASE --> SUB_B["サブシステム B<br/>Leader/Follower<br/>スーパバイザは leader または follower<br/>← エッジフォールトトレランス"]
-    SUB_A --> WORKER["統一 Worker 抽象<br/>ライフサイクル FSM + 監視下再起動 (permanent/transient)<br/>+ スライディングウィンドウ速率制限<br/>← 三プロジェクトすべての「子プロセスリソース」<br/>cosmos / pglite-proxy / プロトコル別 worker"]
+    SUB_A --> WORKER["統一 Worker 抽象<br/>ライフサイクル FSM + 監視下再起動 (permanent/transient)<br/>+ スライディングウィンドウ速率制限<br/>← 三プロジェクトすべての「子プロセスリソース」<br/>cosmos / プロトコル別 worker"]
     SUB_B --> WORKER
 ```
 ### 3.1 鍵となる単純化: ローリングアップデートは*第三のシステムではない*
@@ -133,7 +133,7 @@ flowchart TD
 ## 5. コア抽象
 ### 5.1 `Worker` —— 監視下の子プロセスリソース
 `Worker` は、厳密に一つのリソース (PLC 接続、シリアルポート、ローカルリスン
-ポート、cosmos / pglite-proxy のようなサイドカー) を保持する、独立に kill 可能な
+ポート、cosmos のようなサイドカー) を保持する、独立に kill 可能な
 一つのプロセスである。プロセスが**障害分離境界**である: Modbus スタックのバグが
 S7comm worker を汚染することはない。
 ライフサイクル FSM (`evernight/src/model_server.rs:128-139` から流用):
@@ -305,7 +305,7 @@ Redis Sentinel —— これらのマシン内、プロセスレベルの簡略�
 | プロジェクト | スーパバイザの役割 | worker | 戦略 |
 |---|---|---|---|
 | entelecheia (scepter) | レプリカの一つ | cosmos サイドカー、agent コンテナ | **A Replica** |
-| shittim-chest (chest) | レプリカの一つ | pglite-proxy (mock)、channel intake | **A Replica** |
+| shittim-chest (chest) | レプリカの一つ | channel intake | **A Replica** |
 | evernight デバイス (`sensor-poll`) | **リーダ / フォロワ** | プロトコルごとに一つの worker (Modbus/S7/CAN/serial) | **B Leader/Follower** |
 | evernight-server (中央) | レプリカの一つ | model_server コンテナ | **A Replica** |
 プロジェクトごとの feature 選択 (`malkuth`):
@@ -351,7 +351,7 @@ Redis Sentinel —— これらのマシン内、プロセスレベルの簡略�
   「独立デーモン + attach」モデルは高度として記録。
 - B のコールド vs ホットスタンバイ: 出発点としてコールドを選択 (昇格時に JSONL
   から復元); ホット (フォロワがリーダのログを tail) は保留。
-- entelecheia の `cosmos` サイドカーと shittim-chest の `pglite-proxy` を
+- entelecheia の `cosmos` サイドカーを
   統一 `Worker` 抽象の下に包むか: yes で合意 (三プロジェクト全体で単一の worker
   抽象へ統一)。
 ---

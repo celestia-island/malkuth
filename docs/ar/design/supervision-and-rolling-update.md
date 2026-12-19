@@ -80,7 +80,7 @@ flowchart TD
     BASE["Shared base (Layer 1 / 3)<br/>signal semantics · drain<br/>/healthz · /readyz (with drain bit)<br/>socket activation + 3 deploy adapters<br/>← identical for all three projects"]
     BASE --> SUB_A["Subsystem A<br/>Replica<br/>supervisors are PEERS (active-active)<br/>← server LB + rolling update"]
     BASE --> SUB_B["Subsystem B<br/>Leader/Follower<br/>supervisor is leader or follower<br/>← edge fault tolerance"]
-    SUB_A --> WORKER["Unified Worker abstraction<br/>lifecycle FSM + supervised restart (permanent/transient)<br/>+ sliding-window rate limit<br/>← every #quot;child-process resource#quot; across all three projects<br/>cosmos / pglite-proxy / per-protocol workers"]
+    SUB_A --> WORKER["Unified Worker abstraction<br/>lifecycle FSM + supervised restart (permanent/transient)<br/>+ sliding-window rate limit<br/>← every #quot;child-process resource#quot; across all three projects<br/>cosmos / per-protocol workers"]
     SUB_B --> WORKER
 ```
 ### 3.1 التبسيط الجوهري: التحديث المتداول *ليس* نظاماً ثالثاً
@@ -132,7 +132,7 @@ crates.io. حقن منطق التشغيل (tokio، `sd_listen_fds`، معالج�
 ### 5.1 `Worker` — مورد عملية-ابن تحت الإشراف
 `Worker` هو عملية واحدة قابلة للقتل باستقلال تحمل مورداً واحداً بالضبط
 (اتصال PLC، أو منفذ تسلسلي، أو منفذ استماع محلي، أو عملية جانبية مثل
-cosmos / pglite-proxy). العملية هي **حدّ عزل الأعطال**: لا يمكن لخلل في
+cosmos). العملية هي **حدّ عزل الأعطال**: لا يمكن لخلل في
 رصة Modbus أن يُسمِم عامل S7comm.
 آلة حالة دورة الحياة (مقتبسة من `evernight/src/model_server.rs:128-139`):
 ```mermaid
@@ -299,7 +299,7 @@ systemd، والـ Pod في K8s). الفوائد:
 | المشروع | دور المُشرف | العمال | الاستراتيجية |
 |---|---|---|---|
 | entelecheia (scepter) | أحد النُسخ المتماثلة | عملية cosmos الجانبية، حاويات الوكلاء | **A النسخة المتماثلة** |
-| shittim-chest (chest) | أحد النُسخ المتماثلة | pglite-proxy (وهمي)، استقبال القنوات | **A النسخة المتماثلة** |
+| shittim-chest (chest) | أحد النُسخ المتماثلة | استقبال القنوات | **A النسخة المتماثلة** |
 | جهاز evernight (`sensor-poll`) | **قائد / تابع** | عامل واحد لكل بروتوكول (Modbus/S7/CAN/تسلسلي) | **B القائد/التابع** |
 | evernight-server (المركزي) | أحد النُسخ المتماثلة | حاويات model_server | **A النسخة المتماثلة** |
 اختيار الميزات لكل مشروع (`malkuth`):
@@ -346,7 +346,7 @@ systemd، والـ Pod في K8s). الفوائد:
    (استرجاع من JSONL عند الترقية)؛ والساخن (يتبع التابع سجل القائد)
    مؤجَّل.
 - ما إذا كان سيُغلَّف أيضاً عملية `cosmos` الجانبية في entelecheia و
-   `pglite-proxy` في shittim-chest تحت تجريد `Worker` الموحَّد:
+   `cosmos` في entelecheia تحت تجريد `Worker` الموحَّد:
    اتُّفق على نعم (توحيد في تجريد عامل واحد عبر المشاريع الثلاثة جميعاً).
 ---
 *الترجمة: `docs/zh-Hans/design/supervision-and-rolling-update.md`
