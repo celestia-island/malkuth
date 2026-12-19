@@ -3,8 +3,7 @@
 ## The model
 
 A **worker** is an independently-killable child process that holds exactly one
-resource (a PLC connection, a serial port, a sidecar like cosmos or
-pglite-proxy). The child process is the **failure-isolation boundary**: if the
+resource (a PLC connection, a serial port, a sidecar like cosmos). The child process is the **failure-isolation boundary**: if the
 resource crashes, only the worker restarts — the parent keeps serving.
 
 ## Defining workers

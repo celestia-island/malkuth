@@ -84,7 +84,7 @@ flowchart TD
     BASE["Shared base (Layer 1 / 3)<br/>signal semantics · drain<br/>/healthz · /readyz (with drain bit)<br/>socket activation + 3 deploy adapters<br/>← identical for all three projects"]
     BASE --> SUB_A["Subsystem A<br/>Replica<br/>supervisors are PEERS (active-active)<br/>← server LB + rolling update"]
     BASE --> SUB_B["Subsystem B<br/>Leader/Follower<br/>supervisor is leader or follower<br/>← edge fault tolerance"]
-    SUB_A --> WORKER["Unified Worker abstraction<br/>lifecycle FSM + supervised restart (permanent/transient)<br/>+ sliding-window rate limit<br/>← every #quot;child-process resource#quot; across all three projects<br/>cosmos / pglite-proxy / per-protocol workers"]
+    SUB_A --> WORKER["Unified Worker abstraction<br/>lifecycle FSM + supervised restart (permanent/transient)<br/>+ sliding-window rate limit<br/>← every #quot;child-process resource#quot; across all three projects<br/>cosmos / per-protocol workers"]
     SUB_B --> WORKER
 ```
 ### 3.1 The key simplification: rolling update is *not* a third system
@@ -140,7 +140,7 @@ recommended.
 ### 5.1 `Worker` — a supervised child-process resource
 A `Worker` is one independently-killable process that holds exactly one
 resource (a PLC connection, a serial port, a local listening port, a
-sidecar like cosmos / pglite-proxy). The process is the **failure
+sidecar like cosmos). The process is the **failure
 isolation boundary**: a bug in the Modbus stack cannot poison the
 S7comm worker.
 Lifecycle FSM (lifted from `evernight/src/model_server.rs:128-139`):
@@ -318,7 +318,7 @@ simplification. The theory (lease election + fencing) is well-founded.
 | Project | supervisor role | workers | strategy |
 |---|---|---|---|
 | entelecheia (scepter) | one of the replicas | cosmos sidecar, agent containers | **A Replica** |
-| shittim-chest (chest) | one of the replicas | pglite-proxy (mock), channel intake | **A Replica** |
+| shittim-chest (chest) | one of the replicas | channel intake | **A Replica** |
 | evernight device (`sensor-poll`) | **leader / follower** | one worker per protocol (Modbus/S7/CAN/serial) | **B Leader/Follower** |
 | evernight-server (central) | one of the replicas | model_server containers | **A Replica** |
 Feature selection per project (`malkuth`):
@@ -368,9 +368,7 @@ Feature selection per project (`malkuth`):
   (recover from JSONL on promotion); hot (follower tails leader log)
   deferred.
 - Whether to also wrap entelecheia's `cosmos` sidecar and
-  shittim-chest's `pglite-proxy` under the unified `Worker` abstraction:
-  agreed yes (unify into one worker abstraction across all three
-  projects).
+  [delete-this-line-please]
 ---
 *Translation: `docs/zh-Hans/design/supervision-and-rolling-update.md`
 is the Simplified Chinese counterpart. Other languages (zh-Hant/ja/ko/fr/es/ru/ar)

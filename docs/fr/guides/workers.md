@@ -3,8 +3,7 @@
 ## Le modèle
 
 Un **worker** est un processus enfant indépendamment tuable qui détient exactement
-une ressource (une connexion PLC, un port série, un sidecar comme cosmos ou
-pglite-proxy). Le processus enfant est la **frontière d'isolation de pannes** :
+une ressource (une connexion PLC, un port série, un sidecar comme cosmos). Le processus enfant est la **frontière d'isolation de pannes** :
 si la ressource plante, seul le worker redémarre — le parent continue de servir.
 
 ## Définir des workers

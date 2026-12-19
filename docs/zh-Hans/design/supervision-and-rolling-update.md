@@ -65,7 +65,7 @@ flowchart TD
     BASE["共享基座 (Layer 1 / 3)<br/>信号语义 · 排空(drain)<br/>/healthz · /readyz(含 drain 位)<br/>socket activation + 3 种部署适配<br/>← 三个项目完全共用"]
     BASE --> SUB_A["子系统 A<br/>副本(Replica)<br/>supervisor 对等 (active-active)<br/>← 服务端负载均衡 + 滚动更新"]
     BASE --> SUB_B["子系统 B<br/>主备(Leader/Follower)<br/>supervisor 是 leader 或 follower<br/>← 边缘容错"]
-    SUB_A --> WORKER["统一 Worker 抽象<br/>生命周期状态机 + 监督重启 (permanent/transient) + 限频<br/>← 三个项目所有#quot;子进程资源#quot;<br/>cosmos / pglite-proxy / 各协议 worker"]
+    SUB_A --> WORKER["统一 Worker 抽象<br/>生命周期状态机 + 监督重启 (permanent/transient) + 限频<br/>← 三个项目所有#quot;子进程资源#quot;<br/>cosmos / 各协议 worker"]
     SUB_B --> WORKER
 ```
 ### 3.1 关键简化:滚动更新*不是*第三套系统
@@ -110,7 +110,7 @@ plana 会迫使它变成"协议 + 可选运行时",毁掉其纯净性——不�
 ## 5. 核心抽象
 ### 5.1 `Worker` —— 一个被监督的子进程资源
 一个 `Worker` 是一个可独立杀死的进程,它恰好持有一个资源(一条 PLC 连接、
-一个串口、一个本地监听端口、一个如 cosmos / pglite-proxy 的 sidecar)。进程
+一个串口、一个本地监听端口、一个如 cosmos 的 sidecar)。进程
 即**故障隔离边界**:Modbus 栈的 bug 不会污染 S7comm worker。
 生命周期状态机(取自 `evernight/src/model_server.rs:128-139`):
 ```mermaid
@@ -253,7 +253,7 @@ worker 是 supervisor 的**子进程**(`kill_on_drop`)。主挂 → worker 成�
 | 项目 | supervisor 角色 | worker 们 | 策略 |
 |---|---|---|---|
 | entelecheia(scepter) | 副本之一 | cosmos sidecar、agent 容器 | **A 副本** |
-| shittim-chest(chest) | 副本之一 | pglite-proxy(mock)、channel intake | **A 副本** |
+| shittim-chest(chest) | 副本之一 | channel intake | **A 副本** |
 | evernight 设备(`sensor-poll`) | **主 / 备** | 每协议一个 worker(Modbus/S7/CAN/串口) | **B 主备** |
 | evernight-server(中心) | 副本之一 | model_server 容器 | **A 副本** |
 各项目的 feature 选择(`malkuth`):
@@ -290,7 +290,7 @@ worker 是 supervisor 的**子进程**(`kill_on_drop`)。主挂 → worker 成�
 - B 的冷备 vs 热备:起步选冷备(提升时从 JSONL 恢复);热备(备追主日志)延
   后。
 - 是否把 entelecheia 的 `cosmos` sidecar 与 shittim-chest 的
-  `pglite-proxy` 也纳入统一 `Worker` 抽象:已同意(三项目统一进同一套
+  `cosmos` 也纳入统一 `Worker` 抽象:已同意(三项目统一进同一套
   worker 抽象)。
 ---
 *对应英文权威源:`docs/en/design/platform/supervision-and-rolling-update.md`。

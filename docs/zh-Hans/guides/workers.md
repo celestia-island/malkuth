@@ -3,7 +3,7 @@
 ## 模型
 
 一个 **worker** 是一个可被独立杀死（kill）的子进程，它恰好持有一个资源
-（一个 PLC 连接、一个串口、一个像 cosmos 或 pglite-proxy 这样的 sidecar）。
+（一个 PLC 连接、一个串口、一个像 cosmos 这样的 sidecar）。
 子进程就是**故障隔离的边界**：如果资源崩溃，只有 worker 会重启 —— 父进程
 继续提供服务。
 

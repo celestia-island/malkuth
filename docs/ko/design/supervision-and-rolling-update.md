@@ -78,7 +78,7 @@ flowchart TD
     BASE["공통 베이스 (Layer 1 / 3)<br/>시그널 시맨틱 · 드레인(drain)<br/>/healthz · /readyz(drain 비트 포함)<br/>socket activation + 3가지 배포 어댑터<br/>← 세 프로젝트 모두 동일"]
     BASE --> SUB_A["서브시스템 A<br/>Replica<br/>supervisor는 PEER (active-active)<br/>← 서버 LB + 롤링 업데이트"]
     BASE --> SUB_B["서브시스템 B<br/>Leader/Follower<br/>supervisor는 leader 또는 follower<br/>← 엣지 내결함성"]
-    SUB_A --> WORKER["통일된 Worker 추상화<br/>라이프사이클 FSM + 감독 재시작 (permanent/transient)<br/>+ 슬라이딩 윈도우 속도 제한<br/>← 세 프로젝트의 모든 #quot;자식 프로세스 자원#quot;<br/>cosmos / pglite-proxy / 프로토콜별 worker"]
+    SUB_A --> WORKER["통일된 Worker 추상화<br/>라이프사이클 FSM + 감독 재시작 (permanent/transient)<br/>+ 슬라이딩 윈도우 속도 제한<br/>← 세 프로젝트의 모든 #quot;자식 프로세스 자원#quot;<br/>cosmos / 프로토콜별 worker"]
     SUB_B --> WORKER
 ```
 ### 3.1 핵심 단순화: 롤링 업데이트는 *세 번째* 시스템이 *아니다*
@@ -129,7 +129,7 @@ shittim-chest에서 소비된다"고 규정하며, crates.io 게시를 위해 �
 ## 5. 핵심 추상화
 ### 5.1 `Worker` — 감독되는 자식 프로세스 자원
 `Worker`는 독립적으로 종료 가능한 하나의 프로세스로, 정확히 하나의 자원(PLC
-연결, 직렬 포트, 로컬 수신 포트, cosmos / pglite-proxy 같은 sidecar)을
+연결, 직렬 포트, 로컬 수신 포트, cosmos 같은 sidecar)을
 보유합니다. 프로세스가 **장애 격리 경계**입니다: Modbus 스택의 버그가
 S7comm worker를 오염시키지 않습니다.
 라이프사이클 FSM(`evernight/src/model_server.rs:128-139`에서 발췌):
@@ -298,7 +298,7 @@ Sentinel — 기기 내, 프로세스 수준의 단순화 버전으로. 이론(�
 | 프로젝트 | 감독자 역할 | worker | 전략 |
 |---|---|---|---|
 | entelecheia(scepter) | 복제본 중 하나 | cosmos sidecar, agent 컨테이너 | **A Replica** |
-| shittim-chest(chest) | 복제본 중 하나 | pglite-proxy(mock), channel intake | **A Replica** |
+| shittim-chest(chest) | 복제본 중 하나 | channel intake | **A Replica** |
 | evernight 기기(`sensor-poll`) | **leader / follower** | 프로토콜당 하나의 worker(Modbus/S7/CAN/직렬) | **B Leader/Follower** |
 | evernight-server(중앙) | 복제본 중 하나 | model_server 컨테이너 | **A Replica** |
 프로젝트별 feature 선택(`malkuth`):
@@ -342,9 +342,8 @@ Sentinel — 기기 내, 프로세스 수준의 단순화 버전으로. 이론(�
   attach" 모델은 고급으로 기록됩니다.
 - B의 콜드 vs 핫 스탠바이: 출발점으로 콜드를 선택(승격 시 JSONL에서
   복구); 핫(follower가 leader 로그를 따라감)은 연기됩니다.
-- entelecheia의 `cosmos` sidecar와 shittim-chest의 `pglite-proxy`를 통일된
-  `Worker` 추상화 아래에도 래핑할지: 동의함(세 프로젝트에 걸쳐 하나의 worker
-  추상화로 통일).
+- entelecheia의 `cosmos` sidecar를 통일된 `Worker` 추상화 아래에도 래핑할지:
+  동의함(세 프로젝트에 걸쳐 하나의 worker 추상화로 통일).
 ---
 *영문 정본(canonical): `docs/en/design/platform/supervision-and-rolling-update.md`.
 다른 언어(zh-Hant/ja/fr/es/ru)의 번역은 i18n 대기 중입니다.*

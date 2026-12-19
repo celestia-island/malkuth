@@ -3,8 +3,7 @@
 ## El modelo
 
 Un **worker** es un proceso hijo independiente y matable que retiene exactamente
-un recurso (una conexión PLC, un puerto serie, un sidecar como cosmos o
-pglite-proxy). El proceso hijo es la **frontera de aislamiento de fallos**: si el
+un recurso (una conexión PLC, un puerto serie, un sidecar como cosmos). El proceso hijo es la **frontera de aislamiento de fallos**: si el
 recurso cae, solo se reinicia el worker — el padre sigue sirviendo.
 
 ## Definir workers

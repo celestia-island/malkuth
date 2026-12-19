@@ -88,7 +88,7 @@ flowchart TD
     BASE["Общая база (Layer 1 / 3)<br/>семантика сигналов · дрейн<br/>/healthz · /readyz (с битом дрейна)<br/>socket activation + 3 адаптера развёртывания<br/>← идентично для всех трёх проектов"]
     BASE --> SUB_A["Подсистема A<br/>Replica<br/>супервизоры РАВНОПРАВНЫ (active-active)<br/>← серверная LB + скользящее обновление"]
     BASE --> SUB_B["Подсистема B<br/>Leader/Follower<br/>супервизор — leader или follower<br/>← периферийная отказоустойчивость"]
-    SUB_A --> WORKER["Унифицированная абстракция Worker<br/>FSM жизненного цикла + супервизируемый перезапуск (permanent/transient) + rate-limit скользящим окном<br/>← каждый «ресурс-дочерний процесс» во всех трёх проектах<br/>cosmos / pglite-proxy / воркеры отдельных протоколов"]
+    SUB_A --> WORKER["Унифицированная абстракция Worker<br/>FSM жизненного цикла + супервизируемый перезапуск (permanent/transient) + rate-limit скользящим окном<br/>← каждый «ресурс-дочерний процесс» во всех трёх проектах<br/>cosmos / воркеры отдельных протоколов"]
     SUB_B --> WORKER
 ```
 ### 3.1 Ключевое упрощение: скользящее обновление — *не* третья система
@@ -144,7 +144,7 @@ runtime-логики (tokio, `sd_listen_fds`, обработка сигнало�
 ### 5.1 `Worker` — супервизируемый ресурс-дочерний процесс
 `Worker` — это один независимо завершаемый процесс, который удерживает
 ровно один ресурс (соединение с PLC, последовательный порт, локальный
-слушающий порт, sidecar вроде cosmos / pglite-proxy). Процесс — это
+слушающий порт, sidecar вроде cosmos). Процесс — это
 **граница изоляции сбоев**: баг в стеке Modbus не может отравить воркер
 S7comm.
 FSM жизненного цикла (взят из `evernight/src/model_server.rs:128-139`):
@@ -329,7 +329,7 @@ primary/replica, Redis Sentinel — как внутри-машинная, про
 | Проект | роль супервизора | воркеры | стратегия |
 |---|---|---|---|
 | entelecheia (scepter) | одна из реплик | sidecar cosmos, контейнеры агентов | **A Replica** |
-| shittim-chest (chest) | одна из реплик | pglite-proxy (mock), channel intake | **A Replica** |
+| shittim-chest (chest) | одна из реплик | channel intake | **A Replica** |
 | устройство evernight (`sensor-poll`) | **leader / follower** | по одному воркеру на протокол (Modbus/S7/CAN/serial) | **B Leader/Follower** |
 | evernight-server (центральный) | одна из реплик | контейнеры model_server | **A Replica** |
 Выбор features по проектам (`malkuth`):
@@ -378,9 +378,9 @@ primary/replica, Redis Sentinel — как внутри-машинная, про
 - Холодный vs горячий резерв для B: для отправной точки выбран холодный
   (восстановление из JSONL при повышении); горячий (ведомый читает хвост
   лога лидера) отложен.
-- Оборачивать ли sidecar `cosmos` из entelecheia и `pglite-proxy` из
-  shittim-chest под единую абстракцию `Worker`: согласовано — да
-  (объединить в единую абстракцию воркера во всех трёх проектах).
+- Оборачивать ли sidecar `cosmos` из entelecheia под единую абстракцию
+  `Worker`: согласовано — да (объединить в единую абстракцию воркера во
+  всех трёх проектах).
 ---
 *Перевод: канонический источник — `docs/en/design/platform/supervision-and-rolling-update.md`
 (английский). Переводы на другие языки (zh-Hans/zh-Hant/ja/ko/fr/es) ожидают i18n.*
