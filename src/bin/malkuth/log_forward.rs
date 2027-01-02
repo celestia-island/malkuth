@@ -36,18 +36,24 @@ const MAX_LINE_BYTES: usize = 8 * 1024;
 /// ANY parse failure (typo, empty, negative, overflow) keeps the
 /// 200 default — a misconfigured value never silently starves the
 /// journal budget.
-fn rate_limit_per_sec() -> u32 {
+fn parse_rate_limit_per_sec(raw: Option<&str>) -> u32 {
     // Only an EXPLICIT numeric value departs from the default: parse
     // failures (typo, empty, negative, overflow) fall back to 200 — a
     // misconfigured value silently degrading the budget to 1 line/sec
     // would starve journald 200× below default with no error anywhere
     // (review R2 S1). "0" is honored as an explicit floor request and
     // clamped to 1.
-    std::env::var("MALKUTH_LOG_RATE_LIMIT_PER_SEC")
-        .ok()
-        .and_then(|v| v.trim().parse::<u32>().ok())
+    raw.and_then(|v| v.trim().parse::<u32>().ok())
         .map(|n| n.max(1))
         .unwrap_or(200)
+}
+
+fn rate_limit_per_sec() -> u32 {
+    parse_rate_limit_per_sec(
+        std::env::var("MALKUTH_LOG_RATE_LIMIT_PER_SEC")
+            .ok()
+            .as_deref(),
+    )
 }
 
 /// How often a drop summary is emitted while the limit is tripped.
@@ -76,6 +82,7 @@ pub(crate) fn forward(
         // Sliding-window rate limiter state.
         let mut window_start = std::time::Instant::now();
         let mut window_count: u32 = 0;
+        let mut limit_per_sec = rate_limit_per_sec();
         let mut dropped_since_summary: u64 = 0;
         let mut last_summary = std::time::Instant::now();
 
@@ -96,19 +103,25 @@ pub(crate) fn forward(
             // untruncated line was pushed BEFORE the truncation ran on a
             // shadowed (never-used) copy, so a runaway child's megabyte
             // line still entered the ring. Truncate FIRST, then push.
-            let ring_line = if t.len() > MAX_LOG_LINE_BYTES {
-                let mut cut = t.to_string();
-                cut.truncate(MAX_LOG_LINE_BYTES);
-                cut.push('…');
-                cut
-            } else {
-                t.to_string()
+            let ring_line = match truncate_on_char_boundary_with_limit(t, MAX_LOG_LINE_BYTES) {
+                Some(prefix) => {
+                    let mut cut = String::with_capacity(prefix.len() + '…'.len_utf8());
+                    cut.push_str(prefix);
+                    cut.push('…');
+                    cut
+                }
+                None => t.to_string(),
             };
             if let Ok(mut g) = runtime_log.lock() {
-                g.push(ring_line);
-                if g.len() > RING_MAX_LINES {
-                    g.remove(0);
+                if g.len() >= RING_MAX_LINES {
+                    if RING_MAX_LINES > 1 {
+                        let excess = g.len() + 1 - RING_MAX_LINES;
+                        g.drain(..excess);
+                    } else {
+                        g.clear();
+                    }
                 }
+                g.push(ring_line);
             }
 
             // Rate-limit only the tracing emission.
@@ -116,8 +129,9 @@ pub(crate) fn forward(
             if now.duration_since(window_start) >= std::time::Duration::from_secs(1) {
                 window_start = now;
                 window_count = 0;
+                limit_per_sec = rate_limit_per_sec();
             }
-            if window_count >= rate_limit_per_sec() {
+            if window_count >= limit_per_sec {
                 dropped_since_summary += 1;
                 if now.duration_since(last_summary) >= SUMMARY_EVERY {
                     warn!(
@@ -134,7 +148,7 @@ pub(crate) fn forward(
             }
             window_count += 1;
 
-            let line_out = truncate_on_char_boundary(t);
+            let line_out = truncate_on_char_boundary_with_limit(t, MAX_LINE_BYTES).unwrap_or(t);
             info!(
                 target: "malkuth::pod",
                 pod,
@@ -155,20 +169,26 @@ pub(crate) fn forward(
     });
 }
 
-/// Cap at MAX_LINE_BYTES on a char boundary, marking truncation with an
-/// ellipsis. (journald itself caps ~48 KiB; this keeps lines tame long
-/// before that.)
-fn truncate_on_char_boundary(s: &str) -> &str {
-    if s.len() <= MAX_LINE_BYTES {
-        return s;
+/// Truncate `s` to at most `max_bytes` on a UTF-8 char boundary.
+/// Returns `None` when `s` already fits within `max_bytes`, or `Some(prefix)`
+/// when truncation occurred so callers can append a truncation marker without
+/// risking a panic on multi-byte UTF-8 characters straddling the byte cap.
+fn truncate_on_char_boundary_with_limit(s: &str, max_bytes: usize) -> Option<&str> {
+    if s.len() <= max_bytes {
+        return None;
     }
-    let mut cut = MAX_LINE_BYTES;
+    let mut cut = max_bytes;
     while cut > 0 && !s.is_char_boundary(cut) {
         cut -= 1;
     }
-    // Leave room for the ellipsis marker in the returned slice; the marker
-    // is appended by the caller-side formatting via a truncate hint.
-    &s[..cut]
+    Some(&s[..cut])
+}
+
+/// Cap at MAX_LINE_BYTES on a char boundary. (journald itself caps ~48 KiB;
+/// this keeps lines tame long before that.)
+#[cfg(test)]
+fn truncate_on_char_boundary(s: &str) -> &str {
+    truncate_on_char_boundary_with_limit(s, MAX_LINE_BYTES).unwrap_or(s)
 }
 
 #[cfg(test)]
@@ -248,5 +268,81 @@ mod tests {
         assert!(s.is_char_boundary(t.len()));
         // ASCII stays exact.
         assert_eq!(truncate_on_char_boundary("short"), "short");
+    }
+
+    #[test]
+    fn parse_rate_limit_per_sec_clamps_zero_and_rejects_invalid() {
+        assert_eq!(parse_rate_limit_per_sec(None), 200);
+        assert_eq!(parse_rate_limit_per_sec(Some("")), 200);
+        assert_eq!(parse_rate_limit_per_sec(Some("   ")), 200);
+        assert_eq!(parse_rate_limit_per_sec(Some("0")), 1);
+        assert_eq!(parse_rate_limit_per_sec(Some(" 00 ")), 1);
+        assert_eq!(parse_rate_limit_per_sec(Some("1")), 1);
+        assert_eq!(parse_rate_limit_per_sec(Some(" 500 ")), 500);
+        assert_eq!(parse_rate_limit_per_sec(Some("-5")), 200);
+        assert_eq!(parse_rate_limit_per_sec(Some("abc")), 200);
+        assert_eq!(parse_rate_limit_per_sec(Some("999999999999999999999")), 200);
+    }
+
+    #[test]
+    fn truncation_backs_up_over_multibyte_utf8_chars() {
+        // Each 4-byte emoji straddling or landing past the cap must back up
+        // to a valid UTF-8 char boundary instead of panicking in String::truncate.
+        let s = "🔥".repeat(10); // 40 bytes
+        for cap in 0..=s.len() {
+            let prefix = truncate_on_char_boundary_with_limit(&s, cap).unwrap_or(&s);
+            assert!(prefix.len() <= cap);
+            assert!(s.is_char_boundary(prefix.len()));
+            assert_eq!(prefix.len() % 4, 0);
+        }
+        assert_eq!(truncate_on_char_boundary_with_limit(&s, 5), Some("🔥"));
+        assert_eq!(truncate_on_char_boundary_with_limit(&s, 6), Some("🔥"));
+        assert_eq!(truncate_on_char_boundary_with_limit(&s, 7), Some("🔥"));
+        assert_eq!(truncate_on_char_boundary_with_limit(&s, 8), Some("🔥🔥"));
+    }
+
+    #[tokio::test]
+    async fn multibyte_line_exceeding_ring_cap_truncates_without_panicking() {
+        let (mut client, server) = duplex(256 * 1024);
+        let ring: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        forward(server, 2, "stdout", Arc::clone(&ring));
+
+        use tokio::io::AsyncWriteExt;
+        // Place a 4-byte UTF-8 character directly across MAX_LOG_LINE_BYTES (65536)
+        // so a naive byte-index String::truncate(MAX_LOG_LINE_BYTES) panics.
+        let mut huge = "a".repeat(MAX_LOG_LINE_BYTES - 2);
+        huge.push('🔥');
+        huge.push_str("中文尾\n");
+        // Also exercise a multi-byte char straddling MAX_LINE_BYTES (8192).
+        let mut trace_huge = "b".repeat(MAX_LINE_BYTES - 1);
+        trace_huge.push('€');
+        trace_huge.push_str("end\n");
+
+        client
+            .write_all(format!("{huge}{trace_huge}after\n").as_bytes())
+            .await
+            .unwrap();
+        drop(client);
+
+        for _ in 0..100 {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            if ring.lock().unwrap().len() >= 3 {
+                break;
+            }
+        }
+        let g = ring.lock().unwrap();
+        assert_eq!(
+            g.len(),
+            3,
+            "all lines including truncated multibyte must land: {g:?}"
+        );
+        assert!(
+            g[0].ends_with('…'),
+            "oversized ring line must carry ellipsis"
+        );
+        assert!(g[0].len() <= MAX_LOG_LINE_BYTES + '…'.len_utf8());
+        assert!(std::str::from_utf8(g[0].as_bytes()).is_ok());
+        assert!(g[0].starts_with("aaa"));
+        assert_eq!(g[2], "after");
     }
 }
